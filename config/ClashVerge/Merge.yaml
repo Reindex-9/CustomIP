@@ -1,37 +1,30 @@
-# =========================================================================
-# Clash Verge 全局扩展覆写 (Merge) - 适配 Scripts v3.3
-# =========================================================================
-# 执行顺序：原始订阅 -> 全局扩展覆写 (Merge) -> 全局扩展脚本 (Scripts)
-#
-# 使用说明：
-# 1. 此处可放置任意标准 Mihomo 全局覆写参数（如 tun、端口设置等）。
-# 2. static-proxies 为脚本约定的临时字段，读取后会自动清理，不残留到最终配置。
-# 3. 每个有效条目会独立生成一个手动策略组「🏠 静态 · <name>」和一个隐藏测速探针；
-#    停用某条目只需将 server 留空 ("") 或注释该段即可。
-# 4. nodes 不设数量上限，可直接粘贴测速脚本输出的完整列表；脚本会按顺序截取当前订阅中
-#    命中的前 15 个显示，切回单机场订阅时后续节点会自动前移补位。
-# 5. region 用于新 IP 未测速时的过渡与底部兜底，支持国家/地区缩写（不区分大小写，多选用逗号隔开）：
-#    - 地区缩写：US(美国) / HKTW(港澳台) / JPKRSG(日韩新) / EU(欧洲) / LOW(低价区) / OTHER(其他地区)
-#    - 国家缩写：HK / TW / MO / JP / KR / SG / DE / GB / UK / FR / IT / NL / CA / AU / TR / AR / IN 等
-#    - 同时兼容旧版数字编号 1-6
-# =========================================================================
+# Clash Verge 全局扩展覆写 (Merge) - 适配 Scripts v3.4.1
+# 执行顺序：原始订阅 -> Merge.yaml -> Scripts.js（本文件优先于脚本内置配置，临时字段预处理后自动清理）
+# 分区：[1] 通用辅助参数  [2] 静态 IP 配置  [3] 多窗口独立入站端口  [参考] 其他协议写法
 
-# 单机场订阅去前缀匹配辅助（留空则自动尝试用订阅名匹配；订阅名非机场名时可手动填写）
-# current-airport: ""
 
-# 覆盖单个静态 IP 面板最大显示节点数（默认 15，不建议过大，防误触全组测速时高并发撞击静态 IP）
-# max-static-nodes: 15
+# --- [1] 通用辅助参数 -----------------------------------------------------
+# 单机场订阅去前缀匹配辅助：留空时自动用订阅名匹配，订阅名与机场名不一致时手填
+current-airport: ""
 
-# 静态IP配置，具体含义参照 Scripts.js
-static-proxies:       
-  - name: "美国"                
-    type: socks5                
-    endpoint: ""               
-    udp: true                   
-    region: "US"                
-    nodes: []                   
+# 单个静态 IP 面板最大显示节点数（默认 15，防误触全组测速时高并发撞击静态 IP）
+max-static-nodes: 15
 
-  # 第二个静态 IP
+# --- [2] 静态 IP 配置 (static-proxies) ------------------------------------
+# - 每条有效配置会生成独立手动组「🏠 静态 · <name>」与隐藏测速探针；endpoint/server 留空或注释即停用
+# - endpoint 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 socks5/http(s):// URI
+# - nodes 不限数量，可直接粘贴测速脚本输出的完整列表，脚本自动按序截取当前存活的前 N 个
+# - region 前置节点地区组：供 nodes 为空过渡与全挂应急（地区/国家缩写或数字，如 "US"、"HK,JP"，不区分大小写，多选用逗号隔开）
+#   地区缩写: US / HKTW / JPKRSG / EU / LOW / OTHER（兼容旧版数字 1-6）
+#   国家缩写: HK / TW / MO / JP / KR / SG / DE / GB / UK / FR / IT / NL / CA / AU / TR / AR / IN 等
+static-proxies:
+  - name: "美国"
+    type: socks5
+    endpoint: ""     
+    udp: true
+    region: "US"
+    nodes: []
+
   - name: "日本"
     type: socks5
     endpoint: ""
@@ -39,16 +32,55 @@ static-proxies:
     region: "JP"
     nodes: []
 
-  # -----------------------------------------------------------------------
-  # 其他协议参数参考（脚本会完整继承每条静态代理下的全部 Mihomo 协议字段）：
-  #
-  # HTTP(S) 代理：
-  #   type: http
-  #   tls: true
-  #   skip-cert-verify: false
-  #
-  # Trojan / VLESS 代理：
-  #   type: trojan         # 或 vless（需将 password 替换为 uuid）
-  #   sni: example.com
-  #   skip-cert-verify: false
-  # -----------------------------------------------------------------------
+
+# --- [3] 多窗口独立入站端口 (window-listeners) -----------------------------
+# - 供指纹浏览器不同窗口直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或端口冲突时自动跳过
+# - port/proxy 留空、或添加 enable: false 时单条停用，自动跳过
+# - 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
+# - 可选字段：enable (默认 true)、name (留空自动生成)、type (mixed/socks/http，默认 mixed)、listen (默认 127.0.0.1)
+window-listeners-enable: true   # 独立入站端口总开关（false 或留空停用全部端口）
+
+window-listeners:
+  - name: "bit-static-us"
+    port: 17801               
+    proxy: "🏠 静态 · 美国"    
+    udp: false                
+
+  - name: "bit-static-jp"
+    port: 17802
+    proxy: "🏠 静态 · 日本"
+    udp: false
+
+  - name: "bit-region-us"
+    port: 17811
+    proxy: "🇺🇸 美国"
+    udp: false
+
+  - name: "bit-region-ea"
+    port: 17812
+    proxy: "🌏 日韩新"
+    udp: false
+
+  - name: "bit-custom"
+    port: 17821
+    proxy: "🚩 CustomIP"
+    udp: false
+
+  - name: "bit-overseas"
+    port: 17822
+    proxy: "✈️ Overseas"
+    udp: false
+
+
+# --- [参考] 其他协议参数写法 -----------------------------------------------
+# static-proxies 会完整继承任意 Mihomo 标准协议字段，常用示例：
+#
+# HTTP(S) 代理：
+#   type: http
+#   tls: true
+#   skip-cert-verify: false
+#
+# Trojan / VLESS 代理：
+#   type: trojan          # 或 vless（将 password 替换为 uuid）
+#   sni: example.com
+#   skip-cert-verify: false
