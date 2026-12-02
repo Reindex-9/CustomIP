@@ -65,9 +65,11 @@ DISPLAY_TOP_LIMIT = 15                    # 客户端面板单组显示上限（
 DISPLAY_SOFT_CAP_PER_AIRPORT = 5          # >=3 家机场时，前 15 展示位中单机场软上限（超出部分排至 16+ 位，不丢弃）
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(SCRIPT_DIR, "static_chain_history.db")
-EXPORT_YAML_PATH = os.path.join(SCRIPT_DIR, "latest_recommendation.yaml")
-EXPORT_JSON_PATH = os.path.join(SCRIPT_DIR, "latest_recommendation_worker.json")
+OUTPUT_DIR = os.path.join(SCRIPT_DIR, "bench_results")              # 测速结果文件夹
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+DB_PATH = os.path.join(OUTPUT_DIR, "static_chain_history.db")       # 测速历史数据
+EXPORT_YAML_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation.yaml")
+EXPORT_JSON_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation_worker.json")
 # ==============================================
 
 # 强制绕过系统代理，防止访问本地 127.0.0.1 控制接口进入 Clash 环路
