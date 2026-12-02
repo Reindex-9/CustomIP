@@ -1,18 +1,67 @@
 param(
     [switch]$Uninstall,
-    [switch]$RunNow
+    [switch]$RunNow,
+    [string]$PythonExe = ""
 )
 
 # ================= Configuration =================
 $TaskName      = "ClashStaticChainBench"
 $ScheduleTimes = @("11:00", "16:00", "20:30", "22:45")
-$PythonExe     = ""   # Leave empty to auto-detect from PATH, or set full path e.g. "C:\Python312\python.exe"
 $OutputDirName = "results"
 $LogFileName   = "bench.log"
 $TimeoutHours  = 1
 # =================================================
 
 $ErrorActionPreference = "Stop"
+
+function Resolve-RealPython {
+    param([string]$PreferredPath)
+
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $candidates = New-Object System.Collections.Generic.List[string]
+        if (-not [string]::IsNullOrWhiteSpace($PreferredPath)) {
+            $candidates.Add($PreferredPath)
+        } else {
+            foreach ($cmd in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
+                if ($cmd.Source) { $candidates.Add($cmd.Source) }
+            }
+
+            $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+            if ($pyLauncher) {
+                $out = & $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $out) {
+                    $resolved = ($out | Select-Object -First 1).Trim()
+                    if ($resolved -and (Test-Path -LiteralPath $resolved)) { return $resolved }
+                }
+            }
+
+            foreach ($pattern in @(
+                "$env:LOCALAPPDATA\Programs\Python\Python*\python.exe",
+                "C:\Python*\python.exe",
+                "$env:USERPROFILE\miniconda3\python.exe",
+                "$env:USERPROFILE\anaconda3\python.exe"
+            )) {
+                foreach ($item in @(Get-Item $pattern -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)) {
+                    $candidates.Add($item.FullName)
+                }
+            }
+        }
+
+        foreach ($cand in ($candidates | Select-Object -Unique)) {
+            if (-not (Test-Path -LiteralPath $cand)) { continue }
+            $out = & $cand -c "import sys; print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) {
+                $resolved = ($out | Select-Object -First 1).Trim()
+                if ($resolved -and (Test-Path -LiteralPath $resolved)) { return $resolved }
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    return $null
+}
 
 if ($Uninstall) {
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
@@ -30,10 +79,9 @@ if (-not (Test-Path -LiteralPath $ScriptPath)) {
     throw "Script not found: $ScriptPath"
 }
 
-if ([string]::IsNullOrWhiteSpace($PythonExe)) {
-    $PythonExe = (Get-Command python -ErrorAction Stop).Source
-} elseif (-not (Test-Path -LiteralPath $PythonExe)) {
-    throw "Python executable not found: $PythonExe"
+$ResolvedPython = Resolve-RealPython -PreferredPath $PythonExe
+if (-not $ResolvedPython) {
+    throw "No usable Python executable found (Windows Store stub skipped). Re-run with: -PythonExe 'C:\path\to\python.exe'"
 }
 
 $OutDir  = Join-Path $ScriptDir $OutputDirName
@@ -41,7 +89,7 @@ $LogPath = Join-Path $OutDir $LogFileName
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $EscOutDir = $OutDir.Replace("'", "''")
-$EscPython = $PythonExe.Replace("'", "''")
+$EscPython = $ResolvedPython.Replace("'", "''")
 $EscScript = $ScriptPath.Replace("'", "''")
 $EscLog    = $LogPath.Replace("'", "''")
 
@@ -79,7 +127,7 @@ Register-ScheduledTask `
 
 Write-Host "Task registered: $TaskName"
 Write-Host "Schedule : $($ScheduleTimes -join ', ')"
-Write-Host "Python   : $PythonExe"
+Write-Host "Python   : $ResolvedPython"
 Write-Host "Script   : $ScriptPath"
 Write-Host "Log      : $LogPath"
 
