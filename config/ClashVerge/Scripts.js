@@ -1,8 +1,8 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v3.4.1 (2026-11-29)
+// Mihomo / Clash Verge全局预处理脚本 v3.4.2 (2026-12-02)
 // =========================================================================
 // 结构导航：
-//   [1] STATIC_CONFIG  个人静态代理与端口配置（无 Merge 客户端维护此处）
+//   [1] STATIC_CONFIG  远程私密注入点、个人静态代理与端口默认配置
 //   [2] USER_CONFIG    地区分组、分流规则、节点识别与低频调优参数
 //   [3] INTERNAL & main 内部协议常量与主执行流水线
 //   [4] 阶段实现与工具函数
@@ -11,8 +11,13 @@
 
 // =========================================================================
 // [1] 个人静态代理与端口配置 (STATIC_CONFIG)
-// 优先级：Merge.yaml 对应字段 > 旧版 static-proxy > 本配置块
+// 优先级：Merge.yaml 对应字段 > 旧版 static-proxy > REMOTE_STATIC_CONFIG > 本配置块
 // =========================================================================
+
+// Worker 远程私密注入点（公开仓库固定保持 null，勿在注释或别处重复出现同一字面量）
+// 拉取时由 Cloudflare Worker 替换为 JSON 对象；支持覆写 STATIC_CONFIG 中任意字段，兼容驼峰与 Merge 短横线键名
+const REMOTE_STATIC_CONFIG = /*__REMOTE_STATIC_CONFIG__*/null;
+
 const STATIC_CONFIG = {
   maxStaticNodes: 15,          // 单个静态 IP 面板最多显示的精选前置节点数
   currentAirport: "",          // 单机场去前缀匹配辅助（客户端不传订阅名时手填，多值用逗号隔开）
@@ -20,7 +25,7 @@ const STATIC_CONFIG = {
     // endpoint 与 server 均留空则跳过；除 endpoint 简写外也支持标准 Mihomo 协议字段
     {
       name: "美国",            // 面板名与测速目标名（勿留空或重名；改名会重置面板已记忆选项）
-      type: "socks5",          // 支持 socks5 / http / vless / trojan / ss / hysteria2 等
+      type: "socks5",          // 支持 socks5、http、vless、trojan、ss、hysteria2 等
       endpoint: "",            // 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 URI
       udp: true,
       region: "US",            // 前置节点地区组：供 nodes 为空过渡与全挂应急（地区/国家缩写或数字，如 "US"、"HK,JP"，不区分大小写，多选用逗号隔开）
@@ -49,6 +54,7 @@ const STATIC_CONFIG = {
     { name: "bit-overseas",  port: "", proxy: "✈️ Overseas",   udp: false }
   ]
 };
+
 
 // =========================================================================
 // [2] 业务规则与策略配置 (USER_CONFIG)
@@ -252,7 +258,7 @@ function main(config, profileName = "") {
   // 1. 基础连接参数与域名嗅探
   applyBaseSettings(config);
 
-  // 2. 提取 Merge 覆写参数并规范化静态代理清单
+  // 2. 提取 Merge / 远程注入覆写参数并规范化静态代理清单
   const overrides = extractMergeOverrides(config, profileName);
   const staticEntries = prepareStaticEntries(overrides.rawStaticList);
 
@@ -310,10 +316,56 @@ function applyBaseSettings(config) {
   };
 }
 
-// --- 阶段 2：读取 Merge 覆写、清理临时键并规范化静态代理 --------------------
+// --- 阶段 2：合并远程注入与 Merge 覆写、清理临时键并规范化静态代理 ----------
+function resolveEffectiveStaticConfig() {
+  const base = { ...STATIC_CONFIG };
+  if (
+    !REMOTE_STATIC_CONFIG ||
+    typeof REMOTE_STATIC_CONFIG !== "object" ||
+    Array.isArray(REMOTE_STATIC_CONFIG)
+  ) {
+    return base;
+  }
+
+  const remote = REMOTE_STATIC_CONFIG;
+  const keys = INTERNAL.mergeKeys;
+  const hasRemote = (k) => Object.prototype.hasOwnProperty.call(remote, k);
+  const pick = (camelKey, kebabKey) => {
+    if (hasRemote(camelKey)) return [true, remote[camelKey]];
+    if (hasRemote(kebabKey)) return [true, remote[kebabKey]];
+    return [false, undefined];
+  };
+
+  const [hasMax, maxVal] = pick("maxStaticNodes", keys.maxStaticNodes);
+  if (hasMax) base.maxStaticNodes = maxVal;
+
+  const [hasAirport, airportVal] = pick("currentAirport", keys.currentAirport);
+  if (hasAirport) base.currentAirport = airportVal;
+
+  // 远程显式传入 staticProxies 但置空/null 时视作清空，不回退脚本默认模板
+  const [hasProxies, proxiesVal] = pick("staticProxies", keys.staticProxies);
+  if (hasProxies) {
+    base.staticProxies = Array.isArray(proxiesVal) ? proxiesVal : [];
+  } else if (hasRemote(keys.legacyStaticProxy) && remote[keys.legacyStaticProxy]) {
+    const legacy = remote[keys.legacyStaticProxy];
+    base.staticProxies = Array.isArray(legacy) ? legacy : [legacy];
+  }
+
+  const [hasEnable, enableVal] = pick("windowListenersEnable", keys.windowListenersEnable);
+  if (hasEnable) base.windowListenersEnable = enableVal;
+
+  const [hasListeners, listenersVal] = pick("windowListeners", keys.windowListeners);
+  if (hasListeners) {
+    base.windowListeners = Array.isArray(listenersVal) ? listenersVal : [];
+  }
+
+  return base;
+}
+
 function extractMergeOverrides(config, profileName) {
   const keys = INTERNAL.mergeKeys;
   const has = (k) => Object.prototype.hasOwnProperty.call(config, k);
+  const fallback = resolveEffectiveStaticConfig();
 
   let rawStaticList = [];
   if (has(keys.staticProxies) && Array.isArray(config[keys.staticProxies])) {
@@ -321,34 +373,34 @@ function extractMergeOverrides(config, profileName) {
   } else if (has(keys.legacyStaticProxy) && config[keys.legacyStaticProxy]) {
     const legacy = config[keys.legacyStaticProxy];
     rawStaticList = Array.isArray(legacy) ? legacy : [legacy];
-  } else if (Array.isArray(STATIC_CONFIG.staticProxies)) {
-    rawStaticList = STATIC_CONFIG.staticProxies;
+  } else if (Array.isArray(fallback.staticProxies)) {
+    rawStaticList = fallback.staticProxies;
   }
 
   // 总开关为 false 或留空 (null / "") 均视作关闭
   const rawListenersEnable = has(keys.windowListenersEnable)
     ? config[keys.windowListenersEnable]
-    : STATIC_CONFIG.windowListenersEnable;
+    : fallback.windowListenersEnable;
   const windowListenersEnable = typeof rawListenersEnable === "string"
     ? rawListenersEnable.trim().toLowerCase() === "true"
     : Boolean(rawListenersEnable);
 
-  // Merge 中出现该键但留空 (null) 时视作显式清空，不回退脚本内置列表
+  // Merge 中出现该键但留空 (null) 时视作显式清空，不回退远程注入或脚本内置列表
   const rawWindowListeners = has(keys.windowListeners)
     ? (Array.isArray(config[keys.windowListeners]) ? config[keys.windowListeners] : [])
-    : (Array.isArray(STATIC_CONFIG.windowListeners) ? STATIC_CONFIG.windowListeners : []);
+    : (Array.isArray(fallback.windowListeners) ? fallback.windowListeners : []);
 
   const rawMaxNodes = config[keys.maxStaticNodes];
   const rawCurrentAirport = config[keys.currentAirport];
 
   Object.values(keys).forEach(k => delete config[k]);
 
-  const parsedMaxNodes = Number(rawMaxNodes !== undefined ? rawMaxNodes : STATIC_CONFIG.maxStaticNodes);
+  const parsedMaxNodes = Number(rawMaxNodes !== undefined ? rawMaxNodes : fallback.maxStaticNodes);
   const maxStaticNodes = Number.isInteger(parsedMaxNodes) && parsedMaxNodes > 0 ? parsedMaxNodes : 15;
   const airportHint = String(
     rawCurrentAirport !== undefined && String(rawCurrentAirport).trim() !== ""
       ? rawCurrentAirport
-      : (STATIC_CONFIG.currentAirport || profileName || "")
+      : (fallback.currentAirport || profileName || "")
   ).trim();
 
   return {
