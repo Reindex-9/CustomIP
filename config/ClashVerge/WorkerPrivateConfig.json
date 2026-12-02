@@ -1,0 +1,24 @@
+{
+  "currentAirport": "",
+  "maxStaticNodes": 15,
+  "staticProxies": [
+    {
+      "name": "美国",
+      "type": "socks5",
+      "endpoint": "ip:port:user:pass",
+      "udp": true,
+      "region": "US",
+      "nodes": []
+    },
+    {
+      "name": "日本",
+      "type": "socks5",
+      "endpoint": "ip:port:user:pass",
+      "udp": true,
+      "region": "JP",
+      "nodes": []
+    }
+  ],
+  "windowListenersEnable": false,
+  "windowListeners": []
+}
