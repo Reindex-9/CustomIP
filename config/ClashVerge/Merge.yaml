@@ -7,9 +7,6 @@
 # 单机场订阅去前缀匹配辅助：留空时自动用订阅名匹配，订阅名与机场名不一致时手填
 current-airport: ""
 
-# 单个静态 IP 面板最大显示节点数（默认 15，防误触全组测速时高并发撞击静态 IP）
-max-static-nodes: 15
-
 # --- [2] 静态 IP 配置 (static-proxies) ------------------------------------
 # - 每条有效配置会生成独立手动组「🏠 静态 · <name>」与隐藏测速探针；endpoint/server 留空或注释即停用
 # - endpoint 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 socks5/http(s):// URI
