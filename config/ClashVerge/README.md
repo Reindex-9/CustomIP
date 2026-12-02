@@ -105,5 +105,3 @@ FlClash（v0.9.4+）会对通过 URL 导入的脚本自动执行远程拉取更�
 
 ---
 
-## 参考来源
-* Clash Verge 脚本覆写思路参考：`https://gist.github.com/dahaha-365/0b8beb613f8d1ee656fe1f21e1a07959`
