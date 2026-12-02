@@ -9,7 +9,7 @@
 | [`Scripts.js`](./Scripts.js) | 全局预处理脚本：节点打标、地区分组、静态 IP 链式构建、端口监听、五阶段分流与分域加密 DNS | 公开安全，无凭据 |
 | [`Merge.yaml`](./Merge.yaml) | Clash Verge 全局扩展覆写模板：填写静态 IP 凭据、前置节点池与多窗口端口 | 仅作模板，本地填写真实值勿提交 |
 | [`worker.js`](./worker.js) | Cloudflare Worker 服务端脚本：校验 `token` 并动态将私密配置注入公开 `Scripts.js` | 公开安全，凭据读自 KV / 环境变量 |
-| [`WorkerPrivateConfig.json`](./WorkerPrivateConfig.json) | Cloudflare KV / 环境变量用的私密配置 JSON 模板（与 `Merge.yaml` 字段对应） | 仅作模板，真实值存 Cloudflare 后台 |
+| [`worker_private_config.json`](./worker_private_config.json) | Cloudflare KV / 环境变量用的私密配置 JSON 模板（与 `Merge.yaml` 字段对应） | 仅作模板，真实值存 Cloudflare 后台 |
 | [`bench_static_chain.py`](./bench_static_chain.py) | 电脑端静态 IP 链路测速脚本，通过 Mihomo REST API 与脚本内置探针联动 | 公开安全（填本地 `SECRET` 后勿提交） |
 | [`setup_bench_task.ps1`](./setup_bench_task.ps1) | Windows 定时测速任务注册与卸载脚本，自动关联同目录测速脚本 | 公开安全 |
 | `bench_results/` | 测速脚本自动生成的本地运行目录（历史数据库、推荐导出文件与运行日志） | 仅存本地，建议加入 `.gitignore` |
@@ -39,7 +39,7 @@ FlClash（v0.9.4+）会对通过 URL 导入的脚本自动执行远程拉取，�
 
 1. **存放私密配置（Workers KV）**
    - 在 Cloudflare 创建 KV 命名空间，新建键 `PRIVATE_CONFIG`。
-   - 复制 [`WorkerPrivateConfig.json`](./WorkerPrivateConfig.json) 模板，填入真实的静态 IP 连接串与 `nodes` 列表后存入该键（键名同时兼容 `STATIC_CONFIG` 驼峰与 `Merge.yaml` 短横线写法）。
+   - 复制 [`worker_private_config.json`](./worker_private_config.json) 模板，填入真实的静态 IP 连接串与 `nodes` 列表后存入该键（键名同时兼容 `STATIC_CONFIG` 驼峰与 `Merge.yaml` 短横线写法）。
 2. **部署 Worker 并配置绑定与变量**
    - 新建 Cloudflare Worker，粘贴 [`worker.js`](./worker.js) 完整代码并部署。
    - **KV 绑定**：变量名填 `CONFIG_KV`，绑定上述 KV 命名空间（未绑定 KV 时自动回退读取同名环境变量 `PRIVATE_CONFIG`）。
@@ -127,7 +127,7 @@ python bench_static_chain.py --merge-airport "旧机场名" "新机场名"
 - **macOS / Linux**：使用系统自带的 `launchd` 或 `cron` 定时调用 `python3 /绝对路径/bench_static_chain.py --all` 并将输出重定向至 `bench_results/bench.log` 即可。
 
 ### 自动测速运维边界
-- **半自动生效机制**：定时任务仅负责持续采样落库并刷新 `bench_results/` 中的导出文件，**不会**自动修改 `Merge.yaml` 或 Cloudflare KV。建议每隔 1–2 周人工核对导出文件后再同步上线，避免单次网络波动污染生产配置。
+- **半自动生效机制**：定时任务仅负责持续采样落库并刷新 `bench_results/` 中的导出文件,建议每隔 1–2 周人工核对导出文件后再同步上线，避免单次网络波动污染生产配置。
 - **严禁并发运行**：所有探针共用 `🧪 测速前置`，定时任务执行期间切勿同时手动运行测速脚本，否则会互相切换前置节点导致样本失真。
 - **运行前提与日志清理**：触发测速时 Clash Verge 需处于运行状态；`bench_results/bench.log` 为追加写入，建议每隔数月手动清理一次。
 
