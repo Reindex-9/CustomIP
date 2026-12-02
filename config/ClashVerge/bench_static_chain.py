@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 # =================== 版本信息 =================
+# v0.3 2026-12-02  适配 Scripts v3.4.2 与 Worker/KV 私密配置严格 JSON 导出（替代原 FlClash JS 片段）
 # v0.2 2026-11-26  适配 Scripts v3.3 多静态 IP、达标全量导出与双端格式化输出
 
 # ================= 基础配置区 =================
@@ -66,7 +67,7 @@ DISPLAY_SOFT_CAP_PER_AIRPORT = 5          # >=3 家机场时，前 15 展示位�
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(SCRIPT_DIR, "static_chain_history.db")
 EXPORT_YAML_PATH = os.path.join(SCRIPT_DIR, "latest_recommendation.yaml")
-EXPORT_JS_PATH = os.path.join(SCRIPT_DIR, "latest_recommendation_flclash.js")
+EXPORT_JSON_PATH = os.path.join(SCRIPT_DIR, "latest_recommendation_worker.json")
 # ==============================================
 
 # 强制绕过系统代理，防止访问本地 127.0.0.1 控制接口进入 Clash 环路
@@ -316,7 +317,7 @@ def build_airport_map(node_names, forced_airport=None):
 
 
 def discover_probes_and_nodes():
-    """自动发现全部生效的静态 IP 隐藏探针与候选节点（兼容 v3.3「名称|键」及 v3.2 单键格式）。"""
+    """自动发现全部生效的静态 IP 隐藏探针与候选节点（兼容 v3.3+「名称|键」及 v3.2 单键格式）。"""
     _, all_proxies_resp = api_request("GET", "/proxies", timeout=8)
     proxies_dict = (all_proxies_resp or {}).get("proxies", {})
 
@@ -341,12 +342,12 @@ def discover_probes_and_nodes():
     if not probes:
         raise RuntimeError(
             f"未找到前缀为「{PROBE_PROXY_PREFIX}」的隐藏探针。\n"
-            "请确认已更新 Scripts.js 至 v3.3、在 Merge.yaml 填好有效静态 IP 并重载订阅。"
+            "请确认已更新 Scripts.js 至 v3.3+、在 Merge.yaml 填好有效静态 IP 并重载订阅。"
         )
 
     probe_group_info = proxies_dict.get(PROBE_GROUP)
     if not probe_group_info or not isinstance(probe_group_info.get("all"), list):
-        raise RuntimeError(f"未找到隐藏策略组「{PROBE_GROUP}」，请确认已重载 Scripts v3.3。")
+        raise RuntimeError(f"未找到隐藏策略组「{PROBE_GROUP}」，请确认已重载 Scripts v3.3+。")
 
     all_nodes = probe_group_info.get("all", [])
     return probes, all_nodes
@@ -369,6 +370,7 @@ def match_probe_target(probes, target):
         raise RuntimeError(f"目标「{t}」匹配不唯一：{opts}")
     opts = ", ".join(f"{p['name']} ({p['static_ip']})" for p in probes)
     raise RuntimeError(f"未找到目标「{t}」。当前可用静态 IP：{opts}")
+
 
 def choose_probes_for_benchmark(probes, target_arg, run_all):
     """解析本次要测速的静态 IP 列表：多探针且未指定目标时在交互终端提供菜单。"""
@@ -404,6 +406,7 @@ def choose_probes_for_benchmark(probes, target_arg, run_all):
         return [probes[int(ans) - 1]]
     print("无效选择。")
     sys.exit(1)
+
 
 def test_one_node(probe_proxy_name, node_name):
     """将隐藏前置组切换至目标机场节点，再探测「机场节点 -> 静态 IP -> TEST_URL」端到端延迟。"""
@@ -895,7 +898,7 @@ def format_node_comment(item):
 
 
 def export_recommendations(export_entries, now_iso):
-    """同步导出 Merge.yaml 片段（YAML）与 FlClash 片段（JS，含全量与按机场拆分数组）。"""
+    """同步导出 Merge.yaml 片段（YAML）与 Worker/FlClash 私密配置片段（严格合法 JSON）。"""
     valid_entries = [e for e in export_entries if e["picked"]]
     if not valid_entries:
         return
@@ -930,56 +933,49 @@ def export_recommendations(export_entries, now_iso):
     with open(EXPORT_YAML_PATH, "w", encoding="utf-8") as f:
         f.write("\n".join(yaml_lines))
 
-    # 2. 导出 FlClash JS 片段（提供完整列表与按机场拆分列表，消除 YAML/JS 手工转换）
-    js_lines = [
-        f"// 导出时间: {now_iso}",
-        "// 说明: 供 FlClash 直接粘贴至 Scripts.js 顶部 STATIC_CONFIG.staticProxies 对应条目的 nodes 字段。",
-        f"// 客户端会自动过滤当前订阅存活节点并最多显示前 {DISPLAY_TOP_LIMIT} 个。",
-        "",
-    ]
+    # 2. 导出 Cloudflare Worker / KV 私密配置用严格 JSON（无注释、无尾随逗号，可直接复制到 PRIVATE_CONFIG）
+    json_entries = []
     for entry in valid_entries:
         meta = entry["meta"]
         picked = entry["picked"]
-        thr_str = f"<= {meta['threshold']:.1f}ms" if meta["threshold"] is not None else "仅兜底"
-        js_lines.append("// " + "=" * 68)
-        js_lines.append(f"// 静态 IP: {entry['name']} ({entry['static_ip']}) | 最近测速: {entry['last_iso']}")
-        js_lines.append(
-            f"// 达标界限: {thr_str} | 共 {len(picked)} 个（达标 {meta['qualified_count']} + 机场兜底 {meta['fallback_count']}）"
+        thr_str = (
+            f"<= {meta['threshold']:.1f}ms (可用率 >= {MIN_HISTORY_AVAIL*100:.0f}%)"
+            if meta["threshold"] is not None
+            else "无达标（仅兜底）"
         )
-        js_lines.append("// " + "=" * 68)
-        js_lines.append("// 【完整列表（适合聚合订阅或配合 currentAirport 使用）】")
-        js_lines.append("nodes: [")
-        for idx, item in enumerate(picked):
-            if idx == DISPLAY_TOP_LIMIT:
-                js_lines.append(f"  // --- 以下为第 {DISPLAY_TOP_LIMIT + 1}+ 位备选（单机场自动补位） ---")
-            comma = "," if idx < len(picked) - 1 else ""
-            js_lines.append(
-                f"  {json.dumps(item['node_name'], ensure_ascii=False)}{comma}"
-                f"  // {format_node_comment(item)}"
-            )
-        js_lines.append("],")
+        item_obj = {
+            "name": entry["name"],
+            "staticIp": entry["static_ip"],
+            "lastTestedAt": entry["last_iso"],
+            "summary": (
+                f"达标界限 {thr_str} | 共 {len(picked)} 个"
+                f"（达标 {meta['qualified_count']} + 机场兜底 {meta['fallback_count']}）"
+            ),
+        }
 
         by_airport = {}
         for item in picked:
-            by_airport.setdefault(item["airport"], []).append(item)
-
+            by_airport.setdefault(item["airport"], []).append(item["node_name"])
         if len(by_airport) > 1 or (len(by_airport) == 1 and DEFAULT_AIRPORT not in by_airport):
-            js_lines.append("")
-            js_lines.append("// 【按机场拆分（适合 FlClash 单机场订阅按需复制）】")
-            for ap, ap_items in by_airport.items():
-                js_lines.append(f"// 机场: {ap}（共 {len(ap_items)} 个，已按优劣排序）")
-                js_lines.append("nodes: [")
-                for idx, item in enumerate(ap_items):
-                    comma = "," if idx < len(ap_items) - 1 else ""
-                    js_lines.append(
-                        f"  {json.dumps(item['node_name'], ensure_ascii=False)}{comma}"
-                        f"  // {format_node_comment(item)}"
-                    )
-                js_lines.append("],")
-        js_lines.append("")
+            item_obj["nodesByAirport"] = by_airport
 
-    with open(EXPORT_JS_PATH, "w", encoding="utf-8") as f:
-        f.write("\n".join(js_lines))
+        # nodes 固定置于末尾，直接整段复制 `"nodes": [...]` 贴入 WorkerPrivateConfig.json 对应项末尾无尾随逗号冲突
+        item_obj["nodes"] = [item["node_name"] for item in picked]
+        json_entries.append(item_obj)
+
+    json_payload = {
+        "exportedAt": now_iso,
+        "usage": (
+            '将对应静态 IP 下的 "nodes" 整段（或仅复制数组 [...]）直接覆盖到 '
+            "Cloudflare KV / WorkerPrivateConfig.json 对应条目中；单机场按需选用 nodesByAirport。"
+        ),
+        "displayTopLimit": DISPLAY_TOP_LIMIT,
+        "staticProxies": json_entries,
+    }
+
+    with open(EXPORT_JSON_PATH, "w", encoding="utf-8") as f:
+        json.dump(json_payload, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 
 
 def print_single_ip_report(target_name, static_ip, current_records, ip_ranking, picked, meta):
@@ -1267,7 +1263,11 @@ def main():
             print_global_report(global_ranking, airport_summary)
             export_recommendations(export_entries, now_iso)
             if any(e["picked"] for e in export_entries):
-                print(f"\n已更新导出文件：\n  - YAML (Merge): {EXPORT_YAML_PATH}\n  - JS (FlClash): {EXPORT_JS_PATH}")
+                print(
+                    f"\n已更新导出文件：\n"
+                    f"  - YAML (Merge): {EXPORT_YAML_PATH}\n"
+                    f"  - JSON (Worker/FlClash): {EXPORT_JSON_PATH}"
+                )
             return
 
         # 正常测速流程
@@ -1350,7 +1350,11 @@ def main():
 
         export_recommendations(export_entries, report_iso)
         if any(e["picked"] for e in export_entries):
-            print(f"\n已更新导出文件：\n  - YAML (Merge): {EXPORT_YAML_PATH}\n  - JS (FlClash): {EXPORT_JS_PATH}")
+            print(
+                f"\n已更新导出文件：\n"
+                f"  - YAML (Merge): {EXPORT_YAML_PATH}\n"
+                f"  - JSON (Worker/FlClash): {EXPORT_JSON_PATH}"
+            )
     finally:
         conn.close()
 
