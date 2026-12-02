@@ -19,7 +19,7 @@
 const REMOTE_STATIC_CONFIG = /*__REMOTE_STATIC_CONFIG__*/null;
 
 const STATIC_CONFIG = {
-  maxStaticNodes: 15,          // 单个静态 IP 面板最多显示的精选前置节点数
+  maxStaticNodes: 15,          // 单个静态 IP 面板最多显示的精选前置节点数（默认 15，防误触全组测速时高并发撞击静态 IP）
   currentAirport: "",          // 单机场去前缀匹配辅助（客户端不传订阅名时手填，多值用逗号隔开）
   staticProxies: [
     // endpoint 与 server 均留空则跳过；除 endpoint 简写外也支持标准 Mihomo 协议字段
@@ -41,7 +41,7 @@ const STATIC_CONFIG = {
     }
   ],
   // 供指纹浏览器不同窗口直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或端口冲突时自动跳过
-  windowListenersEnable: true, // 独立入站端口总开关（false 或留空停用全部端口）
+  windowListenersEnable: false, // 独立入站端口总开关（false 或留空停用全部端口）
   windowListeners: [
     // port/proxy 留空、或添加 enable: false 时单条停用，自动跳过；为防止同一份配置被同一设备上不同app使用时造成端口冲突，建议端口配置写在merge。
     // 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
