@@ -7,7 +7,7 @@ param(
 $TaskName      = "ClashStaticChainBench"
 $ScheduleTimes = @("11:00", "16:00", "20:30", "22:45")
 $PythonExe     = ""   # Leave empty to auto-detect from PATH, or set full path e.g. "C:\Python312\python.exe"
-$OutputDirName = "bench_results"
+$OutputDirName = "results"
 $LogFileName   = "bench.log"
 $TimeoutHours  = 1
 # =================================================

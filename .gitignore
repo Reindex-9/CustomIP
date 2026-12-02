@@ -1,15 +1,17 @@
 # 测速运行产物目录（含数据库、导出结果、日志与互斥锁）
-bench_results/
+config/ClashVerge/bench/results/
 
 # 本地私密配置（个人备份统一用 .local. 命名，如 Merge.local.yaml）
 *.local.*
 *.local
 .env
+local_config.json
 
-# 零散临时文件、数据库与日志
+# 零散临时文件、数据库、日志与 Python 缓存
 *.db
+*.db-*
 *.log
-config/ClashVerge/local_config.json
+__pycache__/
 
 # 系统垃圾文件
 .DS_Store
