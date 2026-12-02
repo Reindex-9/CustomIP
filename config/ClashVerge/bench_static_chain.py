@@ -70,6 +70,7 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 DB_PATH = os.path.join(OUTPUT_DIR, "static_chain_history.db")       # 测速历史数据
 EXPORT_YAML_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation.yaml")
 EXPORT_JSON_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation_worker.json")
+LOCK_PATH = os.path.join(OUTPUT_DIR, ".bench.lock")
 # ==============================================
 
 # 强制绕过系统代理，防止访问本地 127.0.0.1 控制接口进入 Clash 环路
@@ -1151,6 +1152,38 @@ def run_benchmark_for_probe(conn, probe, candidates, airport_map, now_dt, now_ts
     print(f"\n已写入历史数据库（批次 #{run_id}，路径：{DB_PATH}）")
     return records
 
+def acquire_bench_lock():
+    """获取系统级互斥锁，防止定时任务与手动测速并发冲突；进程异常退出时由系统自动释放。"""
+    fp = open(LOCK_PATH, "a+", encoding="utf-8")
+    try:
+        fp.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fp
+    except OSError:
+        fp.close()
+        return None
+
+
+def release_bench_lock(fp):
+    if fp is None:
+        return
+    try:
+        fp.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fp.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        fp.close()
 
 def main():
     parser = argparse.ArgumentParser(description="Clash 多静态 IP 链式代理低并发测速与历史评分工具")
@@ -1189,6 +1222,7 @@ def main():
     now_dt = datetime.datetime.now()
     now_ts = int(now_dt.timestamp())
     now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    lock_fp = None
 
     try:
         if args.list_targets:
@@ -1273,6 +1307,10 @@ def main():
             return
 
         # 正常测速流程
+        lock_fp = acquire_bench_lock()
+        if lock_fp is None:
+            print("检测到已有测速任务正在运行，本次已自动退出（避免并发切换前置节点污染样本）。")
+            return
         try:
             all_probes, all_nodes = discover_probes_and_nodes()
         except urllib.error.HTTPError as e:
@@ -1358,6 +1396,7 @@ def main():
                 f"  - JSON (Worker/FlClash): {EXPORT_JSON_PATH}"
             )
     finally:
+        release_bench_lock(lock_fp)
         conn.close()
 
 
