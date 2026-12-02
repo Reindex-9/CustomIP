@@ -21,15 +21,16 @@ CustomIP/
 
 ## 当前主力方案（Mihomo 内核）
 
-适用于 **Clash Verge**、**FlClash** 等基于 Mihomo（Clash.Meta）内核的客户端。完整部署流程、多端隐私分离方案与排错见 [config/ClashVerge/README.md](./config/ClashVerge/README.md)。
+适用于 **Clash Verge**、**FlClash** 等基于 Mihomo（Clash.Meta）内核的客户端。完整部署流程、多端隐私分离方案、定时测速配置与排错见 [config/ClashVerge/README.md](./config/ClashVerge/README.md)。
 
-* **公开覆写脚本 Raw 直链**：
+- **公开覆写脚本 Raw 直链**：
   `https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/config/ClashVerge/Scripts.js`
-* **架构要点**：
-  * **公开与隐私解耦**：仓库内 `Scripts.js` 不含任何节点凭据或个人端口；Clash Verge 通过本地 `Merge.yaml` 覆写私密项，FlClash 通过 `worker.js`（Cloudflare Worker + KV）在拉取时动态注入，兼顾远程自动更新与零凭据泄露。
-  * **多静态 IP 链式代理**：通过 `dialer-proxy` 自动生成独立手动组与隐藏测速探针，避免后台自动测速触发静态 IP 风控。
-  * **电脑端链路测速协同**：配合 `bench_static_chain.py` 执行两阶段扫描，输出四项报表（本次最优、当前 IP 历史最优、跨 IP 整体最优与机场底座榜、推荐精选池），用于维护静态 IP 优质前置节点池。
-  * **多窗口独立入站端口**：按需为指纹浏览器不同窗口分配独立本地监听端口，直绑指定策略组并绕过全局分流。
+- **架构要点**：
+  - **公开与隐私解耦**：仓库内 `Scripts.js` 不含任何节点凭据或个人端口；Clash Verge 通过本地 `Merge.yaml` 覆写私密项，FlClash 通过 `worker.js`（Cloudflare Worker + KV）在拉取时动态注入，兼顾远程自动更新与零凭据泄露。
+  - **多静态 IP 链式代理**：通过 `dialer-proxy` 为每个静态 IP 生成独立手动组与隐藏测速探针，避免后台自动测速触发风控；支持按序截取前 15 个存活优选前置、地区组兜底及聚合/单机场订阅切换时的去前缀回退匹配。
+  - **电脑端链路测速与定时自动化**：配合 `bench_static_chain.py` 执行低并发（并发 = 1）两阶段扫描，结合 14 天指数时间衰减与晚高峰加权评分输出推荐节点池，并同步导出 `Merge.yaml` 片段与 Worker KV 严格 JSON 至本地 `bench_results/` 目录。通过 `setup_bench_task.ps1` 在 Windows 下每日定时静默采样 4 次（`11:00` / `16:00` / `20:30` / `22:45`），内置进程互斥锁防并发污染，采用「后台自动攒样本 + 人工核对上线」的半自动维护机制。
+  - **多窗口独立入站端口**：按需为指纹浏览器不同窗口分配独立本地监听端口，直绑指定策略组并绕过全局分流；内置目标与端口冲突校验，支持关闭 UDP 以阻断浏览器 QUIC。
+  - **五阶段精细分流与防泄漏**：内置局域网豁免、单栈 IPv4/遥测探测屏蔽、小红书等可切属地国内站前置、国内直连后置海外 QUIC 阻断与分域加密 DNS（`fake-ip` + `respect-rules` 按策略组绑定海外 DoH），搭配保守 Sniffer 降低证书异常与出口泄漏风险。
 
 ## 自定义规则集（`Rules/`）
 
