@@ -8,12 +8,6 @@
 CustomIP/
 ├── config/
 │   ├── ClashVerge/
-│   │   ├── README.md                  # Mihomo 覆写体系完整文档（部署、私密注入、测速协同）
-│   │   ├── Scripts.js                 # Mihomo 全局预处理脚本（适用于 Clash Verge / FlClash）
-│   │   ├── Merge.yaml                 # Clash Verge 本地全局扩展覆写模板
-│   │   ├── worker.js                  # Cloudflare Worker 动态注入服务端脚本（FlClash 适配）
-│   │   ├── WorkerPrivateConfig.json   # Cloudflare KV / 环境变量私密配置模板
-│   │   └── bench_static_chain.py      # 电脑端静态 IP 链路两阶段测速脚本
 │   ├── ShodowrocketConfig.conf        # [归档] Shadowrocket 配置
 │   ├── QuantumulX_MyConfig.conf       # [归档] Quantumult X 配置
 │   └── ACL4SSRrules.ini               # [归档] ACL4SSR 订阅转换规则
