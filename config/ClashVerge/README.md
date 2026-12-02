@@ -122,6 +122,10 @@ python bench_static_chain.py --merge-airport "旧机场名" "新机场名"
 
   # 卸载定时任务
   powershell -ExecutionPolicy Bypass -File .\setup_bench_task.ps1 -Uninstall
+
+  # 脚本更新目录，重新注册，覆盖旧路径
+   cd .\config\ClashVerge
+   powershell -ExecutionPolicy Bypass -File .\setup_bench_task.ps1
   ```
   也可按 `Win + R` 运行 `taskschd.msc`，在「任务计划程序库」中直接查看、停用或调整 `ClashStaticChainBench`。
 - **macOS / Linux**：使用系统自带的 `launchd` 或 `cron` 定时调用 `python3 /绝对路径/bench_static_chain.py --all` 并将输出重定向至 `bench_results/bench.log` 即可。
