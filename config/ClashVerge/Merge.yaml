@@ -1,23 +1,27 @@
-# Clash Verge 全局扩展覆写 (Merge) - 适配 Scripts v3.4.1
+# Clash Verge 全局扩展覆写 (Merge) - 适配 Scripts v3.5.0
 # 执行顺序：原始订阅 -> Merge.yaml -> Scripts.js（本文件优先于脚本内置配置，临时字段预处理后自动清理）
 # 分区：[1] 通用辅助参数  [2] 静态 IP 配置  [3] 多窗口独立入站端口  [参考] 其他协议写法
 
 
 # --- [1] 通用辅助参数 -----------------------------------------------------
-# 单机场订阅去前缀匹配辅助：留空时自动用订阅名匹配，订阅名与机场名不一致时手填
+# 单机场订阅去前缀匹配辅助：留空时自动用订阅名匹配，订阅名与机场名不一致时手填（多值用逗号隔开）
 current-airport: ""
+
+# nodes 对当前订阅 0 命中时，按 region 展开单节点链路的兜底上限（默认 25；设为 0 则仅挂地区组不展开单节点）
+max-region-fallback-nodes: 25
+
 
 # --- [2] 静态 IP 配置 (static-proxies) ------------------------------------
 # - 每条有效配置会生成独立手动组「🏠 静态 · <name>」与隐藏测速探针；endpoint/server 留空或注释即停用
 # - endpoint 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 socks5/http(s):// URI
 # - nodes 不限数量，可直接粘贴测速脚本输出的完整列表，脚本自动按序截取当前存活的前 N 个
-# - region 前置节点地区组：供 nodes 为空过渡与全挂应急（地区/国家缩写或数字，如 "US"、"HK,JP"，不区分大小写，多选用逗号隔开）
+# - region 前置地区/国家兜底：nodes 无命中时，国家缩写仅展开对应国旗节点，地区组缩写/数字展开整组节点，底部均挂所属地区组兜底
 #   地区缩写: US / HKTW / JPKRSG / EU / LOW / OTHER（兼容旧版数字 1-6）
-#   国家缩写: HK / TW / MO / JP / KR / SG / DE / GB / UK / FR / IT / NL / CA / AU / TR / AR / IN 等
+#   国家缩写: HK / TW / MO / JP / KR / SG / DE / GB / UK / FR / IT / NL / CA / AU / TR / AR / IN 等（多选用逗号隔开）
 static-proxies:
   - name: "美国"
     type: socks5
-    endpoint: ""     
+    endpoint: ""
     udp: true
     region: "US"
     nodes: []
@@ -39,9 +43,9 @@ window-listeners-enable: true   # 独立入站端口总开关（false 或留空�
 
 window-listeners:
   - name: "bit-static-us"
-    port: 17801               
-    proxy: "🏠 静态 · 美国"    
-    udp: false                
+    port: 17801
+    proxy: "🏠 静态 · 美国"
+    udp: false
 
   - name: "bit-static-jp"
     port: 17802

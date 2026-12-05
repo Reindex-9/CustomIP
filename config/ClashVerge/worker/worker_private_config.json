@@ -1,5 +1,7 @@
 {
   "currentAirport": "",
+  "maxRegionFallbackNodes": 25,
+  "windowListenersEnable": false,
   "staticProxies": [
     {
       "name": "美国",

@@ -6,6 +6,8 @@ param(
 
 # ================= Configuration =================
 $TaskName      = "ClashStaticChainBench"
+$ClientName    = "verge"       # 锁定定时任务目标客户端（对应 CLIENTS 中的 name；留空则仅探测主客户端）
+$OnlyMain      = $true         # 仅在主聚合订阅下执行测速，切到单机场订阅时安全跳过
 $ScheduleTimes = @("11:00", "16:00", "20:30", "22:45")
 $OutputDirName = "results"
 $LogFileName   = "bench.log"
@@ -93,12 +95,23 @@ $EscPython = $ResolvedPython.Replace("'", "''")
 $EscScript = $ScriptPath.Replace("'", "''")
 $EscLog    = $LogPath.Replace("'", "''")
 
+$BenchArgs = New-Object System.Collections.Generic.List[string]
+if (-not [string]::IsNullOrWhiteSpace($ClientName)) {
+    $BenchArgs.Add("--client")
+    $BenchArgs.Add($ClientName)
+}
+if ($OnlyMain) {
+    $BenchArgs.Add("--only-main")
+}
+$BenchArgs.Add("--all")
+$BenchArgLine = ($BenchArgs | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join " "
+
 $RunnerScript = @"
 `$env:PYTHONUTF8 = '1'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 New-Item -ItemType Directory -Force -Path '$EscOutDir' | Out-Null
 "``n===== `$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') =====" | Out-File -FilePath '$EscLog' -Append -Encoding utf8
-& '$EscPython' '$EscScript' --all 2>&1 | Out-File -FilePath '$EscLog' -Append -Encoding utf8
+& '$EscPython' '$EscScript' $BenchArgLine 2>&1 | Out-File -FilePath '$EscLog' -Append -Encoding utf8
 "@
 
 $EncodedCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($RunnerScript))
@@ -127,6 +140,7 @@ Register-ScheduledTask `
 
 Write-Host "Task registered: $TaskName"
 Write-Host "Schedule : $($ScheduleTimes -join ', ')"
+Write-Host "Client   : $(if ($ClientName) { $ClientName } else { 'auto (main only)' }) | OnlyMain: $OnlyMain"
 Write-Host "Python   : $ResolvedPython"
 Write-Host "Script   : $ScriptPath"
 Write-Host "Log      : $LogPath"

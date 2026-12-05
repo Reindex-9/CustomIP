@@ -1,9 +1,9 @@
 // =========================================================================
-// Mihomo / Clash Verge全局预处理脚本 v3.4.2 (2026-12-02)
+// Mihomo / Clash Verge 全局预处理脚本 v3.5.0 (2026-12-05)
 // =========================================================================
 // 结构导航：
-//   [1] STATIC_CONFIG  远程私密注入点、个人静态代理与端口默认配置
-//   [2] USER_CONFIG    地区分组、分流规则、节点识别与低频调优参数
+//   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
+//   [2] USER_CONFIG     地区分组、分流规则、节点识别与低频调优参数
 //   [3] INTERNAL & main 内部协议常量与主执行流水线
 //   [4] 阶段实现与工具函数
 // =========================================================================
@@ -20,6 +20,7 @@ const REMOTE_STATIC_CONFIG = /*__REMOTE_STATIC_CONFIG__*/null;
 
 const STATIC_CONFIG = {
   maxStaticNodes: 15,          // 单个静态 IP 面板最多显示的精选前置节点数（默认 15，防误触全组测速时高并发撞击静态 IP）
+  maxRegionFallbackNodes: 25,  // nodes 对当前订阅无命中时，按 region 展开单节点链路的兜底上限（默认 25，设为 0 则仅挂地区组不展开）
   currentAirport: "",          // 单机场去前缀匹配辅助（客户端不传订阅名时手填，多值用逗号隔开）
   staticProxies: [
     // endpoint 与 server 均留空则跳过；除 endpoint 简写外也支持标准 Mihomo 协议字段
@@ -28,7 +29,7 @@ const STATIC_CONFIG = {
       type: "socks5",          // 支持 socks5、http、vless、trojan、ss、hysteria2 等
       endpoint: "",            // 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 URI
       udp: true,
-      region: "US",            // 前置节点地区组：供 nodes 为空过渡与全挂应急（地区/国家缩写或数字，如 "US"、"HK,JP"，不区分大小写，多选用逗号隔开）
+      region: "US",            // 前置地区/国家兜底：nodes 无命中时，国家缩写仅展开对应国旗节点，地区组缩写/数字展开整组节点，底部均挂所属地区组兜底
       nodes: []                // 达标前置节点池（直接粘贴测速脚本输出的完整列表）
     },
     {
@@ -43,7 +44,7 @@ const STATIC_CONFIG = {
   // 供指纹浏览器不同窗口直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或端口冲突时自动跳过
   windowListenersEnable: false, // 独立入站端口总开关（false 或留空停用全部端口）
   windowListeners: [
-    // port/proxy 留空、或添加 enable: false 时单条停用，自动跳过；为防止同一份配置被同一设备上不同app使用时造成端口冲突，建议端口配置写在merge。
+    // port/proxy 留空、或添加 enable: false 时单条停用，自动跳过；为防止同一份配置被同一设备上不同 app 使用时造成端口冲突，建议端口配置写在 Merge.yaml
     // 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
     // 可选字段：enable (默认 true)、name (留空自动生成)、type (mixed/socks/http，默认 mixed)、listen (默认 127.0.0.1)
     { name: "bit-static-us", port: "", proxy: "🏠 静态 · 美国", udp: false },
@@ -60,7 +61,7 @@ const STATIC_CONFIG = {
 // [2] 业务规则与策略配置 (USER_CONFIG)
 // =========================================================================
 const USER_CONFIG = {
-  // 2.1 地区策略组（按国旗聚合，自动生成隐藏 url-test 组；aliases 供 region 字段匹配）
+  // 2.1 地区策略组（按国旗聚合，自动生成隐藏 url-test 组；aliases 供 region 字段匹配整个地区组）
   regionGroups: [
     { id: 1, name: "🇺🇸 美国",   auto: "⚡ 美国自动",   flags: ["🇺🇸"], aliases: ["US", "USA", "AMERICA"] },
     { id: 2, name: "🌏 日韩新", auto: "⚡ 日韩新自动", flags: ["🇯🇵", "🇰🇷", "🇸🇬"], aliases: ["JPKRSG", "EA", "EASTASIA", "APAC"] },
@@ -136,7 +137,7 @@ const USER_CONFIG = {
   // 2.4 通用非代理信息过滤（排除套餐、流量、公告、官网等订阅信息项）
   excludePattern: /剩余|套餐|到期|流量|更新|网址|重置|官网|防失联|过期|群组|频道|订阅|客服|公告|维护|邀请/i,
 
-  // 2.5 国家/地区识别表（同时用于节点打国旗与 region 国家缩写反查地区组）
+  // 2.5 国家/地区识别表（同时用于节点打国旗与 region 国家缩写按国过滤展开/反查所属地区组）
   countries: [
     { flag: "🇭🇰", keywords: ["香港", "深港", "沪港", "京港", "港", "Hong Kong"], codes: ["HK"] },
     { flag: "🇹🇼", keywords: ["台湾", "台灣", "台北", "台中", "新北", "彰化", "Taiwan"], codes: ["TW"] },
@@ -237,6 +238,7 @@ const INTERNAL = {
     staticProxies: "static-proxies",
     legacyStaticProxy: "static-proxy",
     maxStaticNodes: "max-static-nodes",
+    maxRegionFallbackNodes: "max-region-fallback-nodes",
     currentAirport: "current-airport",
     windowListeners: "window-listeners",
     windowListenersEnable: "window-listeners-enable"
@@ -245,7 +247,8 @@ const INTERNAL = {
   names: {
     staticGroupPrefix: "🏠 静态 · ",
     probeGroup: "🧪 测速前置",
-    probeProxyPrefix: "🧪 静态测速探针|"
+    probeProxyPrefix: "🧪 静态测速探针|",
+    profileMarkerPrefix: "🧪 订阅标识|"
   },
   serverPlaceholders: ["", "1.2.3.4", "example.com", "服务器IP或域名"]
 };
@@ -262,18 +265,20 @@ function main(config, profileName = "") {
   const overrides = extractMergeOverrides(config, profileName);
   const staticEntries = prepareStaticEntries(overrides.rawStaticList);
 
-  // 3. 节点国旗标注、地区归类与 region 缩写映射
+  // 3. 节点国旗标注、地区归类与 region 国家/地区缩写映射
   const regions = tagAndGroupRegions(config.proxies);
 
   // 4. 生成多静态 IP 链式代理节点与隐藏测速探针
   const staticChains = buildStaticChains(config, staticEntries, {
     ...regions,
     maxStaticNodes: overrides.maxStaticNodes,
+    maxRegionFallbackNodes: overrides.maxRegionFallbackNodes,
     airportHint: overrides.airportHint
   });
 
-  // 5. 构建策略组
-  buildProxyGroups(config, regions, staticChains);
+  // 5. 构建策略组（同步透传客户端真实订阅名，供测速脚本识别单/聚合订阅）
+  const cleanProfileName = sanitizeProfileMarker(profileName);
+  buildProxyGroups(config, regions, staticChains, cleanProfileName);
 
   // 6. 构建多窗口独立入站监听端口
   buildWindowListeners(config, overrides.rawWindowListeners, overrides.windowListenersEnable);
@@ -339,6 +344,9 @@ function resolveEffectiveStaticConfig() {
   const [hasMax, maxVal] = pick("maxStaticNodes", keys.maxStaticNodes);
   if (hasMax) base.maxStaticNodes = maxVal;
 
+  const [hasMaxFallback, maxFallbackVal] = pick("maxRegionFallbackNodes", keys.maxRegionFallbackNodes);
+  if (hasMaxFallback) base.maxRegionFallbackNodes = maxFallbackVal;
+
   const [hasAirport, airportVal] = pick("currentAirport", keys.currentAirport);
   if (hasAirport) base.currentAirport = airportVal;
 
@@ -391,12 +399,26 @@ function extractMergeOverrides(config, profileName) {
     : (Array.isArray(fallback.windowListeners) ? fallback.windowListeners : []);
 
   const rawMaxNodes = config[keys.maxStaticNodes];
+  const rawMaxFallbackNodes = config[keys.maxRegionFallbackNodes];
   const rawCurrentAirport = config[keys.currentAirport];
 
   Object.values(keys).forEach(k => delete config[k]);
 
   const parsedMaxNodes = Number(rawMaxNodes !== undefined ? rawMaxNodes : fallback.maxStaticNodes);
   const maxStaticNodes = Number.isInteger(parsedMaxNodes) && parsedMaxNodes > 0 ? parsedMaxNodes : 15;
+
+  // 留空或未填时回退默认值 25；显式设为 0 表示仅挂地区组兜底，不展开单节点
+  const effectiveMaxFallback =
+    rawMaxFallbackNodes !== undefined && rawMaxFallbackNodes !== null && String(rawMaxFallbackNodes).trim() !== ""
+      ? rawMaxFallbackNodes
+      : fallback.maxRegionFallbackNodes;
+  const parsedMaxFallback =
+    effectiveMaxFallback !== undefined && effectiveMaxFallback !== null && String(effectiveMaxFallback).trim() !== ""
+      ? Number(effectiveMaxFallback)
+      : NaN;
+  const maxRegionFallbackNodes =
+    Number.isInteger(parsedMaxFallback) && parsedMaxFallback >= 0 ? parsedMaxFallback : 25;
+
   const airportHint = String(
     rawCurrentAirport !== undefined && String(rawCurrentAirport).trim() !== ""
       ? rawCurrentAirport
@@ -406,6 +428,7 @@ function extractMergeOverrides(config, profileName) {
   return {
     rawStaticList,
     maxStaticNodes,
+    maxRegionFallbackNodes,
     airportHint,
     windowListenersEnable,
     rawWindowListeners
@@ -448,7 +471,7 @@ function prepareStaticEntries(rawStaticList) {
   });
 }
 
-// --- 阶段 3：节点打国旗、地区分组与 region 缩写映射 -------------------------
+// --- 阶段 3：节点打国旗、地区分组与 region 国家/地区缩写映射 -----------------
 function tagAndGroupRegions(proxies) {
   const compiledCountries = USER_CONFIG.countries.map(item => ({
     flag: item.flag,
@@ -461,13 +484,13 @@ function tagAndGroupRegions(proxies) {
   proxies.forEach(proxy => {
     if (!proxy || typeof proxy.name !== "string") return;
     const name = proxy.name;
+    // 已有明确国旗的节点跳过关键词补标，防止「🇺🇸 深港IPLC-洛杉矶」因入口关键词被贴双国旗跨区误归类
+    if (FLAG_REGEX.test(name)) return;
     for (const entry of compiledCountries) {
       const matchedKeyword = entry.keywordRegex && entry.keywordRegex.test(name);
       const matchedCode = !matchedKeyword && entry.codes.some(code => hasCountryCode(name, code));
       if (matchedKeyword || matchedCode) {
-        if (!name.includes(entry.flag)) {
-          proxy.name = `${entry.flag} ${name}`;
-        }
+        proxy.name = `${entry.flag} ${name}`;
         break;
       }
     }
@@ -499,41 +522,81 @@ function tagAndGroupRegions(proxies) {
   const activeRegionGroups = resolvedRegionGroups.filter(g => g.nodes.length > 0);
   const activeRegionById = new Map(activeRegionGroups.map(g => [g.id, g]));
 
-  // region 统一映射：支持地区缩写 (EU/HKTW)、国家 ISO 码 (JP/CA -> 所属地区组) 及旧版数字编号
-  const regionTokenToId = new Map();
+  // 1) 地区策略组映射：缩写 (JPKRSG/EU/HKTW) 或旧版数字编号 (1-6) -> 展开整个地区策略组节点
+  const regionGroupTokenToId = new Map();
   const flagToRegionId = new Map();
   resolvedRegionGroups.forEach(g => {
-    regionTokenToId.set(String(g.id), g.id);
-    g.aliases.forEach(alias => regionTokenToId.set(String(alias).toUpperCase(), g.id));
+    regionGroupTokenToId.set(String(g.id), g.id);
+    g.aliases.forEach(alias => regionGroupTokenToId.set(String(alias).toUpperCase(), g.id));
     g.flags.forEach(flag => flagToRegionId.set(flag, g.id));
   });
+
+  // 2) 国家 ISO 缩写映射：(JP/HK/SG/CA 等) -> 仅展开该国国旗节点，兜底策略组指向其所属地区组
+  const countryCodeToEntry = new Map();
   USER_CONFIG.countries.forEach(c => {
-    const targetId = flagToRegionId.get(c.flag) || USER_CONFIG.otherRegionGroup.id;
+    const regionId = flagToRegionId.get(c.flag) || USER_CONFIG.otherRegionGroup.id;
+    const countryNodes = validNormalNames.filter(n => n.includes(c.flag));
     (c.codes || []).forEach(code => {
       const up = String(code).toUpperCase();
-      if (!regionTokenToId.has(up)) regionTokenToId.set(up, targetId);
+      if (!countryCodeToEntry.has(up)) {
+        countryCodeToEntry.set(up, { flag: c.flag, regionId, nodes: countryNodes });
+      }
     });
   });
 
-  const resolveActiveRegionGroups = (regionValue) => {
-    if (regionValue === undefined || regionValue === null || regionValue === "") return [];
+  // 同时返回：兜底地区策略组列表 (groups) 与按国家/地区粒度解析后的待展开节点列表 (nodes)
+  const resolveRegionFallback = (regionValue) => {
+    if (regionValue === undefined || regionValue === null || regionValue === "") {
+      return { groups: [], nodes: [] };
+    }
     const rawTokens = Array.isArray(regionValue)
       ? regionValue
       : String(regionValue).split(/[,，\s/|]+/);
-    const seenIds = new Set();
-    const matched = [];
+
+    const seenGroupIds = new Set();
+    const groups = [];
+    const seenNodes = new Set();
+    const nodes = [];
+
+    const addGroupById = (id) => {
+      if (!id || seenGroupIds.has(id)) return;
+      const group = activeRegionById.get(id);
+      if (group) {
+        seenGroupIds.add(id);
+        groups.push(group);
+      }
+    };
+
+    const addNodes = (list) => {
+      list.forEach(n => {
+        if (!seenNodes.has(n)) {
+          seenNodes.add(n);
+          nodes.push(n);
+        }
+      });
+    };
+
     rawTokens.forEach(raw => {
       const token = String(raw ?? "").trim().toUpperCase();
       if (!token) return;
-      const id = regionTokenToId.get(token);
-      if (!id || seenIds.has(id)) return;
-      const group = activeRegionById.get(id);
-      if (group) {
-        seenIds.add(id);
-        matched.push(group);
+
+      // 优先命中细粒度国家缩写，未命中再回退匹配地区策略组缩写/数字
+      if (countryCodeToEntry.has(token)) {
+        const entry = countryCodeToEntry.get(token);
+        addGroupById(entry.regionId);
+        addNodes(entry.nodes);
+        return;
+      }
+
+      if (regionGroupTokenToId.has(token)) {
+        const id = regionGroupTokenToId.get(token);
+        addGroupById(id);
+        const group = activeRegionById.get(id);
+        if (group) addNodes(group.nodes);
       }
     });
-    return matched;
+
+    return { groups, nodes };
   };
 
   return {
@@ -541,7 +604,7 @@ function tagAndGroupRegions(proxies) {
     validNormalNames,
     activeRegionGroups,
     allRegionGroupNames: activeRegionGroups.map(g => g.name),
-    resolveActiveRegionGroups
+    resolveRegionFallback
   };
 }
 
@@ -550,15 +613,16 @@ function buildStaticChains(config, staticEntries, ctx) {
   const {
     baseProxyNames,
     validNormalNames,
-    resolveActiveRegionGroups,
+    resolveRegionFallback,
     maxStaticNodes,
+    maxRegionFallbackNodes,
     airportHint
   } = ctx;
 
   const existingProxyNames = new Set(baseProxyNames);
   const validSet = new Set(validNormalNames);
 
-  // 构建「国旗::核心名」索引，供聚合同切回单机场订阅时的去前缀回退匹配使用
+  // 构建「国旗::核心名」索引，供聚合切回单机场订阅时的去前缀回退匹配使用
   const liveKeyMap = new Map();
   validNormalNames.forEach(nodeName => {
     const key = buildCoreKey(nodeName, nodeName);
@@ -601,20 +665,25 @@ function buildStaticChains(config, staticEntries, ctx) {
 
       const groupChainNames = [];
       const chainPrefix = `🔗 ${entry.displayName} · `;
+      const regionFallback = resolveRegionFallback(entry.raw.region ?? entry.raw.regions);
 
-      // 2) 达标节点池截取前 maxStaticNodes 个直连具体机场节点（避免多静态 IP 争抢地区组）
+      // 2) 达标节点池命中时截取前 maxStaticNodes 个直连具体机场节点；
+      //    若对当前机场 0 命中且配置了 region，则按国家/地区粒度展开单节点链路（受 maxRegionFallbackNodes 封顶）
       const matchedNodes = matchPinnedNodes(entry.raw.nodes, validSet, liveKeyMap, airportHint)
         .slice(0, maxStaticNodes);
-      matchedNodes.forEach(nodeName => {
+      const candidateNodes = matchedNodes.length > 0
+        ? matchedNodes
+        : regionFallback.nodes.slice(0, maxRegionFallbackNodes);
+
+      candidateNodes.forEach(nodeName => {
         const chainName = `${chainPrefix}${nodeName}`;
         if (pushUniqueProxy({ ...staticTemplate, name: chainName, "dialer-proxy": nodeName })) {
           groupChainNames.push(chainName);
         }
       });
 
-      // 3) 底部挂载 region 对应地区组作为未测速过渡与全挂兜底
-      const fallbackRegions = resolveActiveRegionGroups(entry.raw.region ?? entry.raw.regions);
-      fallbackRegions.forEach(rg => {
+      // 3) 底部始终挂载 region 对应地区策略组作为未测速过渡与全挂兜底
+      regionFallback.groups.forEach(rg => {
         const chainName = `${chainPrefix}${rg.name}`;
         if (pushUniqueProxy({ ...staticTemplate, name: chainName, "dialer-proxy": rg.name })) {
           groupChainNames.push(chainName);
@@ -643,7 +712,7 @@ function buildStaticChains(config, staticEntries, ctx) {
 }
 
 // --- 阶段 5：构建策略组 (proxy-groups) ------------------------------------
-function buildProxyGroups(config, regions, staticChains) {
+function buildProxyGroups(config, regions, staticChains, cleanProfileName) {
   const { validNormalNames, activeRegionGroups, allRegionGroupNames } = regions;
   const { staticProxyGroups, hasProbeProxy } = staticChains;
   const staticGroupNames = staticProxyGroups.map(g => g.name);
@@ -728,6 +797,14 @@ function buildProxyGroups(config, regions, staticChains) {
       type: "select",
       hidden: true,
       proxies: validNormalNames
+    }] : []),
+
+    // 隐藏订阅标识组（向外部测速脚本透传客户端当前真实订阅名，零网络开销）
+    ...(cleanProfileName ? [{
+      name: `${INTERNAL.names.profileMarkerPrefix}${cleanProfileName}`,
+      type: "select",
+      hidden: true,
+      proxies: ["DIRECT"]
     }] : [])
   ];
 }
@@ -899,6 +976,13 @@ function ensureUnique(base, usedSet, sep = "-") {
   return candidate;
 }
 
+function sanitizeProfileMarker(profileName) {
+  return String(profileName ?? "")
+    .replace(/[\r\n|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // 国家代码词边界校验：允许 US01 等后接数字，但排除 "100GB" 等前接数字的流量单位误匹配
 function hasCountryCode(name, code) {
   const escaped = escapeRegex(code);
@@ -1028,15 +1112,24 @@ function buildCoreKey(flagSource, bodySource) {
   return `${flag}::${body}`;
 }
 
-function isAirportMatch(prefix, prof) {
-  const a = prefix.trim().toLowerCase();
-  const b = prof.trim().toLowerCase();
-  if (!a || !b) return false;
-  if (a === b) return true;
-  return a.length >= 2 && b.length >= 2 && (b.includes(a) || a.includes(b));
+function splitAirportHints(airportHint) {
+  return String(airportHint ?? "")
+    .split(/[,，|｜/]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
 }
 
-function extractPrefixAndRest(name, prof) {
+function isAirportMatch(prefix, hints) {
+  const a = prefix.trim().toLowerCase();
+  if (!a) return false;
+  return hints.some(hint => {
+    const b = hint.toLowerCase();
+    if (a === b) return true;
+    return a.length >= 2 && b.length >= 2 && (b.includes(a) || a.includes(b));
+  });
+}
+
+function extractPrefixAndRest(name, hints) {
   const trimmed = name.trim();
   const stripped = trimmed.replace(LEADING_FLAGS_REGEX, "").trim();
 
@@ -1059,8 +1152,10 @@ function extractPrefixAndRest(name, prof) {
   m = stripped.match(/^([^\s\-_]{1,20})(?:\s+|\s*[-_]\s*)/);
   if (m) return { prefix: m[1].trim(), rest: stripped.slice(m[0].length) };
 
-  if (prof && stripped.toLowerCase().startsWith(prof.toLowerCase())) {
-    return { prefix: prof, rest: stripped.slice(prof.length).replace(/^[\s|｜:：/·\-_]+/, "") };
+  for (const hint of hints) {
+    if (stripped.toLowerCase().startsWith(hint.toLowerCase())) {
+      return { prefix: hint, rest: stripped.slice(hint.length).replace(/^[\s|｜:：/·\-_]+/, "") };
+    }
   }
   return null;
 }
@@ -1071,20 +1166,29 @@ function matchPinnedNodes(rawNodes, validSet, liveKeyMap, airportHint) {
     : [];
   if (pinnedNames.length === 0) return [];
 
-  const exactMatched = pinnedNames.filter(n => validSet.has(n));
-  if (exactMatched.length > 0 || !airportHint) return exactMatched;
-
-  // 精确匹配全部未命中时，仅对前缀与当前订阅/指定机场匹配的节点执行去前缀回退匹配
-  const fallbackMatched = [];
+  const hints = splitAirportHints(airportHint);
+  const matched = [];
   const seen = new Set();
+
+  // 逐项按原序合并：单条优先精确命中，未命中且存在机场提示时尝试去前缀回退，避免混配列表命中 1 条即丢弃其余节点
   pinnedNames.forEach(pinned => {
-    const parsed = extractPrefixAndRest(pinned, airportHint);
-    if (!parsed || !isAirportMatch(parsed.prefix, airportHint)) return;
-    const matchedNode = liveKeyMap.get(buildCoreKey(pinned, parsed.rest));
-    if (matchedNode && !seen.has(matchedNode)) {
-      seen.add(matchedNode);
-      fallbackMatched.push(matchedNode);
+    if (validSet.has(pinned)) {
+      if (!seen.has(pinned)) {
+        seen.add(pinned);
+        matched.push(pinned);
+      }
+      return;
+    }
+    if (hints.length === 0) return;
+
+    const parsed = extractPrefixAndRest(pinned, hints);
+    if (!parsed || !isAirportMatch(parsed.prefix, hints)) return;
+    const fallbackNode = liveKeyMap.get(buildCoreKey(pinned, parsed.rest));
+    if (fallbackNode && !seen.has(fallbackNode)) {
+      seen.add(fallbackNode);
+      matched.push(fallbackNode);
     }
   });
-  return fallbackMatched;
+
+  return matched;
 }

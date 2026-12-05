@@ -13,15 +13,46 @@ import urllib.parse
 import urllib.request
 
 # =================== 版本信息 =================
-# v0.3 2026-12-02  适配 Scripts v3.4.2 与 Worker/KV 私密配置严格 JSON 导出（替代原 FlClash JS 片段）
+# v0.5 2026-12-05  订阅名透传 + 交集双层隔离、--only-main 安全拒止、全局单锁、全超时/断连熔断、PUT 容错与本地隐私配置分离
+# v0.4 2026-12-05  支持多客户端配置与自动探测、单机场/专属客户端数据工作区隔离
+# v0.3 2026-12-02  适配 Scripts v3.4.2 与 Worker/KV 私密配置严格 JSON 导出
 # v0.2 2026-11-26  适配 Scripts v3.3 多静态 IP、达标全量导出与双端格式化输出
 
-# ================= 基础配置区 =================
-CONTROLLER = "http://127.0.0.1:9097"      # Clash Verge 外部控制地址
-SECRET = "set-your-secret"                # 外部控制 Secret（无密码留空 ""）
+# ================= 客户端连接与隔离默认模板（推荐用 --init-config 生成本地隐私文件覆盖） =================
+# 说明：
+#   - 优先自动加载 results/bench_config.local.json（次选同目录 bench_config.local.json），避免把真实密钥/机场名提交到 Git
+#   - 换专属客户端或改端口时，直接修改本地 bench_config.local.json（或下方 CLIENTS）即可，无需改远程 Worker
+#   - profile 填 None 表示主聚合库 results/；填名称则隔离到 results/profiles/<名称>/，不污染主库
+CLIENTS = [
+    {
+        "name": "verge",
+        "controller": "http://127.0.0.1:9097",
+        "secret": "set-your-secret",
+        "profile": None,          # 主聚合库：results/
+        "airport": None,
+    },
+    {
+        "name": "exclusive",
+        "controller": "http://127.0.0.1:9090",
+        "secret": "",             # 若专属客户端开启了外部控制密钥，填在这里
+        "profile": "exclusive",   # 隔离目录：results/profiles/exclusive/（建议改成实际机场名）
+        "airport": "专属机场",     # 建议改成实际机场名，避免入库标记为「未标注机场」
+    },
+]
 
+# 允许写入主聚合库 results/ 的订阅名称白名单（配合 Scripts.js v3.5.0 透传的客户端订阅名，不区分大小写）
+# 强烈建议在 bench_config.local.json 中填入你的聚合订阅名，如 ["聚合订阅"]；
+# 只要当前订阅名不在白名单内，无论节点名带什么分类前缀或主库是否冷启动，一律强制隔离。
+MAIN_SUBSCRIPTION_NAMES = []
+
+# 当未配置 MAIN_SUBSCRIPTION_NAMES 或客户端未透传订阅名时，启用兜底隔离保护：
+# 若当前仅检测到 1 家机场，或与「主库已有机场 ∪ KNOWN_AIRPORTS」交集不足 2 家，自动转存独立工作区（加 --force-main 可强制写主库）
+AUTO_ISOLATE_SINGLE_AIRPORT = True
+
+# ================= 基础测速参数区 =================
 PROBE_GROUP = "🧪 测速前置"
 PROBE_PROXY_PREFIX = "🧪 静态测速探针|"
+PROFILE_MARKER_PREFIX = "🧪 订阅标识|"
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 EXPECTED_STATUS = "204"
@@ -31,7 +62,7 @@ TIMEOUT_MS = 5000                         # 单次测速超时（毫秒）
 INCLUDE_KEYWORDS = []
 EXCLUDE_KEYWORDS = []
 
-# 已知机场规范名（优先精准匹配，适合前缀与节点本体无空格/分隔符的情况）
+# 已知机场规范名（优先精准匹配，并参与兜底交集校验）
 KNOWN_AIRPORTS = []
 
 # 机场别名映射（旧名 -> 规范名）：机场改名或换缩写后自动合并历史记录
@@ -39,11 +70,12 @@ AIRPORT_ALIASES = {}
 
 DEFAULT_AIRPORT = "未标注机场"             # 单机场订阅且未传 --airport 时的默认归属名
 
-# 测速节奏与两阶段复测参数（严格并发=1，降低静态 IP 风控风险）
+# 测速节奏、熔断与两阶段复测参数（严格并发=1，降低静态 IP 风控风险）
 SLEEP_BETWEEN_NODES = 0.30                # 每次探测后休眠（秒）
 SWITCH_SETTLE_SEC = 0.08                  # 切换隐藏前置后等待（秒）
 TOP_N_VERIFY = 15                         # 第一阶段胜出后进入第二阶段复测的候选数
 VERIFY_ROUNDS = 3                         # 第二阶段交叉复测轮数
+MAX_CONSECUTIVE_CONN_ERRORS = 5           # 连续无法连接外部控制接口达到该次数即熔断中止，不写库
 
 # 历史评分算法参数（单 IP 历史分单位近似毫秒，越低越好）
 HALF_LIFE_IP_DAYS = 14.0                  # 单静态 IP 历史半衰期（天）
@@ -65,12 +97,17 @@ DISPLAY_TOP_LIMIT = 15                    # 客户端面板单组显示上限（
 DISPLAY_SOFT_CAP_PER_AIRPORT = 5          # >=3 家机场时，前 15 展示位中单机场软上限（超出部分排至 16+ 位，不丢弃）
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_DIR = os.path.join(SCRIPT_DIR, "results")              # 测速结果文件夹
+OUTPUT_DIR = os.path.join(SCRIPT_DIR, "results")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
-DB_PATH = os.path.join(OUTPUT_DIR, "static_chain_history.db")       # 测速历史数据
-EXPORT_YAML_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation.yaml")
-EXPORT_JSON_PATH = os.path.join(OUTPUT_DIR, "latest_recommendation_worker.json")
-LOCK_PATH = os.path.join(OUTPUT_DIR, ".bench.lock")
+
+# 全局单锁路径：无论主库还是隔离工作区，整机同一时刻只允许一个测速进程运行，严格保障并发=1
+GLOBAL_LOCK_PATH = os.path.join(OUTPUT_DIR, ".bench.lock")
+
+# 本地隐私配置文件查找顺序（results/ 目录默认在 .gitignore 内，避免密钥误提交）
+LOCAL_CONFIG_CANDIDATES = [
+    os.path.join(OUTPUT_DIR, "bench_config.local.json"),
+    os.path.join(SCRIPT_DIR, "bench_config.local.json"),
+]
 # ==============================================
 
 # 强制绕过系统代理，防止访问本地 127.0.0.1 控制接口进入 Clash 环路
@@ -92,6 +129,126 @@ NON_AIRPORT_TOKENS = {
     "IEPL", "IPLC", "BGP", "GIA", "CN2", "V1", "V2", "V3", "PRO", "VIP", "STD", "LITE",
     "DIRECT", "AUTO", "PROXY", "IPV4", "IPV6", "UDP", "TCP", "TLS", "WS", "GRPC"
 }
+
+
+def load_local_config():
+    """加载本地隐私配置文件（如存在），覆盖默认客户端密钥、订阅白名单与机场映射。"""
+    global CLIENTS, MAIN_SUBSCRIPTION_NAMES, AUTO_ISOLATE_SINGLE_AIRPORT
+    global KNOWN_AIRPORTS, AIRPORT_ALIASES, INCLUDE_KEYWORDS, EXCLUDE_KEYWORDS
+
+    for cfg_path in LOCAL_CONFIG_CANDIDATES:
+        if not os.path.isfile(cfg_path):
+            continue
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            raise RuntimeError(f"读取本地配置文件失败 ({cfg_path})：{e}")
+
+        if not isinstance(data, dict):
+            raise RuntimeError(f"本地配置文件根节点必须为 JSON 对象：{cfg_path}")
+
+        if isinstance(data.get("CLIENTS"), list) and data["CLIENTS"]:
+            CLIENTS = data["CLIENTS"]
+        if isinstance(data.get("MAIN_SUBSCRIPTION_NAMES"), list):
+            MAIN_SUBSCRIPTION_NAMES = [str(x).strip() for x in data["MAIN_SUBSCRIPTION_NAMES"] if str(x).strip()]
+        if isinstance(data.get("AUTO_ISOLATE_SINGLE_AIRPORT"), bool):
+            AUTO_ISOLATE_SINGLE_AIRPORT = data["AUTO_ISOLATE_SINGLE_AIRPORT"]
+        if isinstance(data.get("KNOWN_AIRPORTS"), list):
+            KNOWN_AIRPORTS = [str(x).strip() for x in data["KNOWN_AIRPORTS"] if str(x).strip()]
+        if isinstance(data.get("AIRPORT_ALIASES"), dict):
+            AIRPORT_ALIASES = {str(k).strip(): str(v).strip() for k, v in data["AIRPORT_ALIASES"].items()}
+        if isinstance(data.get("INCLUDE_KEYWORDS"), list):
+            INCLUDE_KEYWORDS = [str(x) for x in data["INCLUDE_KEYWORDS"] if str(x)]
+        if isinstance(data.get("EXCLUDE_KEYWORDS"), list):
+            EXCLUDE_KEYWORDS = [str(x) for x in data["EXCLUDE_KEYWORDS"] if str(x)]
+        return cfg_path
+    return None
+
+
+def handle_init_config():
+    """在 results/ 目录生成本地隐私配置模板，避免把密钥写入公开源码。"""
+    target_path = LOCAL_CONFIG_CANDIDATES[0]
+    if os.path.isfile(target_path):
+        print(f"本地配置文件已存在，未覆盖：{target_path}")
+        return
+
+    template = {
+        "CLIENTS": CLIENTS,
+        "MAIN_SUBSCRIPTION_NAMES": [],
+        "AUTO_ISOLATE_SINGLE_AIRPORT": AUTO_ISOLATE_SINGLE_AIRPORT,
+        "KNOWN_AIRPORTS": KNOWN_AIRPORTS,
+        "AIRPORT_ALIASES": AIRPORT_ALIASES,
+        "INCLUDE_KEYWORDS": INCLUDE_KEYWORDS,
+        "EXCLUDE_KEYWORDS": EXCLUDE_KEYWORDS,
+    }
+    with open(target_path, "w", encoding="utf-8") as f:
+        json.dump(template, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print(f"已生成本地隐私配置模板：{target_path}")
+    print("请在该文件中填写各客户端真实 secret、端口及 MAIN_SUBSCRIPTION_NAMES（聚合订阅名）。")
+
+
+def sanitize_profile_name(name):
+    """将工作区名规范为合法目录名。"""
+    s = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name or "").strip()).strip("._")
+    return s or "isolated"
+
+
+def resolve_workspace_paths(profile_name=None):
+    """根据工作区名解析数据库与导出文件路径；None/main/default 对应主目录 results/。"""
+    raw = str(profile_name or "").strip()
+    is_main = (not raw) or (raw.lower() in ("main", "default"))
+    if is_main:
+        work_dir = OUTPUT_DIR
+        label = "main (主聚合库)"
+        safe_name = "main"
+    else:
+        safe_name = sanitize_profile_name(raw)
+        work_dir = os.path.join(OUTPUT_DIR, "profiles", safe_name)
+        label = f"profile:{safe_name}"
+
+    os.makedirs(work_dir, exist_ok=True)
+    return {
+        "name": safe_name,
+        "label": label,
+        "is_main": is_main,
+        "dir": work_dir,
+        "db": os.path.join(work_dir, "static_chain_history.db"),
+        "yaml": os.path.join(work_dir, "latest_recommendation.yaml"),
+        "json": os.path.join(work_dir, "latest_recommendation_worker.json"),
+    }
+
+
+def list_existing_profiles():
+    """列出 results/profiles/ 下已落库的隔离工作区名称。"""
+    profiles_root = os.path.join(OUTPUT_DIR, "profiles")
+    if not os.path.isdir(profiles_root):
+        return []
+    found = []
+    for entry in sorted(os.listdir(profiles_root)):
+        db_file = os.path.join(profiles_root, entry, "static_chain_history.db")
+        if os.path.isfile(db_file):
+            found.append(entry)
+    return found
+
+
+def get_db_canonical_airports(db_path):
+    """返回指定历史库中已记录的规范机场名集合（不含默认占位机场名）。"""
+    if not os.path.isfile(db_path):
+        return set()
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        rows = conn.execute("SELECT DISTINCT airport FROM samples").fetchall()
+        airports = {canonicalize_airport(r[0]) for r in rows if r and r[0]}
+        airports.discard(DEFAULT_AIRPORT)
+        return airports
+    except sqlite3.Error:
+        return set()
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def canonicalize_airport(name):
@@ -126,7 +283,6 @@ def extract_core_name(node_name, raw_airport, canonical_airport):
         if t_clean and t_clean != DEFAULT_AIRPORT:
             tokens.add(t_clean)
 
-    # 按长度降序剥离，防止短词抢先截断长词（如「XX」截断「XX机场」）
     for tok in sorted(tokens, key=len, reverse=True):
         esc = re.escape(tok)
         m_bracket = re.match(rf"^[\[\【「(]\s*{esc}\s*[\]\】」)][\s|｜:：/·\-_]*", s)
@@ -153,11 +309,13 @@ def make_node_key(node_name, raw_airport, canonical_airport=None):
     return f"{canon}::{flag}::{core}"
 
 
-def api_request(method, path, body=None, timeout=10):
-    url = f"{CONTROLLER.rstrip('/')}{path}"
+def api_request(client, method, path, body=None, timeout=10):
+    controller = str(client["controller"]).rstrip("/")
+    secret = str(client.get("secret") or "")
+    url = f"{controller}{path}"
     headers = {}
-    if SECRET:
-        headers["Authorization"] = f"Bearer {SECRET}"
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
@@ -167,6 +325,141 @@ def api_request(method, path, body=None, timeout=10):
     with OPENER.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8")
         return resp.status, json.loads(raw) if raw else None
+
+
+def find_configured_client(name):
+    target = str(name or "").strip().lower()
+    for c in CLIENTS:
+        if str(c.get("name") or "").strip().lower() == target:
+            return dict(c)
+    return None
+
+
+def probe_client(client, timeout=2.0):
+    """探测单个客户端是否在线、鉴权通过且已加载 Scripts.js 测速探针与订阅标识。"""
+    try:
+        _, all_proxies_resp = api_request(client, "GET", "/proxies", timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return False, [], [], None, f"鉴权失败 (HTTP {e.code}，请检查对应 secret)"
+        return False, [], [], None, f"接口返回异常状态码 (HTTP {e.code})"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False, [], [], None, "未运行或外部控制端口不可达"
+
+    proxies_dict = (all_proxies_resp or {}).get("proxies", {})
+    probes = []
+    subscription_name = None
+
+    for pname in proxies_dict.keys():
+        if pname.startswith(PROFILE_MARKER_PREFIX):
+            val = pname[len(PROFILE_MARKER_PREFIX):].strip()
+            if val and subscription_name is None:
+                subscription_name = val
+            continue
+        if not pname.startswith(PROBE_PROXY_PREFIX):
+            continue
+        rest = pname[len(PROBE_PROXY_PREFIX):].strip()
+        if "|" in rest:
+            display_name, static_ip = rest.split("|", 1)
+            display_name = display_name.strip() or static_ip.strip()
+            static_ip = static_ip.strip()
+        else:
+            display_name = rest
+            static_ip = rest
+        probes.append({
+            "name": display_name,
+            "static_ip": static_ip,
+            "proxy_name": pname,
+        })
+
+    if not probes:
+        return False, [], [], subscription_name, f"已连接，但未找到前缀为「{PROBE_PROXY_PREFIX}」的探针（请确认已启用 Scripts.js 且填好静态 IP）"
+
+    probe_group_info = proxies_dict.get(PROBE_GROUP)
+    if not probe_group_info or not isinstance(probe_group_info.get("all"), list):
+        return False, [], [], subscription_name, f"已连接，但未找到隐藏策略组「{PROBE_GROUP}」"
+
+    return True, probes, probe_group_info.get("all", []), subscription_name, None
+
+
+def resolve_active_client(args, allow_interactive=True):
+    """解析并连接目标 Mihomo 客户端，返回 (client_dict, probes, all_nodes, subscription_name)。"""
+    if args.controller:
+        ctrl = args.controller.strip().rstrip("/")
+        secret = args.secret
+        if secret is None:
+            matched = next(
+                (c for c in CLIENTS if str(c.get("controller") or "").strip().rstrip("/") == ctrl),
+                None,
+            )
+            secret = matched.get("secret", "") if matched else ""
+        client = {
+            "name": "custom",
+            "controller": ctrl,
+            "secret": secret,
+            "profile": None,
+            "airport": None,
+        }
+        ok, probes, all_nodes, sub_name, err = probe_client(client, timeout=5.0)
+        if not ok:
+            raise RuntimeError(f"连接 {ctrl} 失败：{err}")
+        return client, probes, all_nodes, sub_name
+
+    if args.client:
+        client = find_configured_client(args.client)
+        if not client:
+            valid = ", ".join(c["name"] for c in CLIENTS)
+            raise RuntimeError(f"未在 CLIENTS 中找到客户端「{args.client}」，可选值：{valid}")
+        if args.secret is not None:
+            client["secret"] = args.secret
+        ok, probes, all_nodes, sub_name, err = probe_client(client, timeout=5.0)
+        if not ok:
+            raise RuntimeError(f"连接客户端 {client['name']} ({client['controller']}) 失败：{err}")
+        return client, probes, all_nodes, sub_name
+
+    # 未显式指定时按 CLIENTS 顺序自动探测；--only-main 模式下仅探测未绑定隔离目录的主客户端
+    pool = [c for c in CLIENTS if not c.get("profile")] if args.only_main else CLIENTS
+    ready = []
+    diagnostics = []
+    for cfg in pool:
+        client = dict(cfg)
+        if args.secret is not None:
+            client["secret"] = args.secret
+        ok, probes, all_nodes, sub_name, err = probe_client(client, timeout=2.0)
+        if ok:
+            ready.append((client, probes, all_nodes, sub_name))
+        else:
+            diagnostics.append(f"  - {client['name']} ({client['controller']}): {err}")
+
+    if not ready:
+        detail = "\n".join(diagnostics) if diagnostics else "  （无符合条件的客户端配置）"
+        raise RuntimeError(
+            "未探测到可用客户端，请确认目标客户端已启动且外部控制端口与 CLIENTS 配置一致：\n" + detail
+        )
+
+    if len(ready) == 1 or not allow_interactive or not sys.stdin.isatty():
+        return ready[0]
+
+    print("同时检测到多个在线客户端：")
+    for idx, (c, probes, all_nodes, sub_name) in enumerate(ready, 1):
+        prof_tag = f"隔离库: {c['profile']}" if c.get("profile") else "主聚合库"
+        sub_tag = f" | 订阅: {sub_name}" if sub_name else ""
+        print(f"  {idx}. {c['name']} ({c['controller']}) | {prof_tag}{sub_tag} | 探针 {len(probes)} 个 / 节点 {len(all_nodes)} 个")
+
+    try:
+        ans = input("\n请选择客户端编号（直接回车默认 1，0/q 取消）: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消。")
+        sys.exit(0)
+
+    if not ans:
+        return ready[0]
+    if ans in ("0", "q", "quit", "exit"):
+        print("已取消。")
+        sys.exit(0)
+    if ans.isdigit() and 1 <= int(ans) <= len(ready):
+        return ready[int(ans) - 1]
+    raise RuntimeError("无效的客户端编号。")
 
 
 def init_db(conn):
@@ -228,7 +521,7 @@ def is_non_airport_token(token):
 
 
 def build_airport_map(node_names, forced_airport=None):
-    """推断每个节点的规范机场名：优先级为 --airport > 已知机场/别名表 > 括号/国旗前/分隔符前缀。"""
+    """推断每个节点的规范机场名：优先级为 --airport/客户端默认机场 > 已知机场/别名表 > 括号/国旗前/分隔符前缀。"""
     if forced_airport:
         canon = canonicalize_airport(forced_airport)
         return {n: canon for n in node_names}
@@ -254,7 +547,6 @@ def build_airport_map(node_names, forced_airport=None):
         node_flag = flag_match.group(0) if flag_match else ""
         stripped = LEADING_FLAGS_RE.sub("", name).strip()
 
-        # 1. 优先匹配已知机场名或别名
         matched_known = None
         for known in known_sorted:
             esc = re.escape(known)
@@ -270,7 +562,6 @@ def build_airport_map(node_names, forced_airport=None):
             raw_result[name] = matched_known
             continue
 
-        # 2. 括号前缀（兼容 "[机场] 🇭🇰 香港01" 与 "🇭🇰 [机场] 香港01"）
         m_bracket = (
             re.match(r"^[\[\【「(]([^\]\】」)]{1,24})[\]\】」)]", name.strip())
             or re.match(r"^[\[\【「(]([^\]\】」)]{1,24})[\]\】」)]", stripped)
@@ -281,7 +572,6 @@ def build_airport_map(node_names, forced_airport=None):
                 raw_result[name] = cand
                 continue
 
-        # 3. 国旗之前的前缀（典型 Sub-Store：机场A 🇭🇰 香港01）
         if flag_match and flag_match.start() > 0:
             before_flag = name[:flag_match.start()].strip()
             before_clean = re.sub(r"^[\[\【「(\s]+|[\]\】」)\s|\-_:：/·]+$", "", before_flag).strip()
@@ -289,7 +579,6 @@ def build_airport_map(node_names, forced_airport=None):
                 raw_result[name] = before_clean
                 continue
 
-        # 4. 显式分隔符前缀（| ｜ : ： /）
         m_delim = re.match(r"^([^|｜:：/]{1,20}?)\s*[|｜:：/]\s*\S", stripped)
         if m_delim:
             cand = m_delim.group(1).strip()
@@ -297,7 +586,6 @@ def build_airport_map(node_names, forced_airport=None):
                 raw_result[name] = cand
                 continue
 
-        # 5. 弱分隔符（空格 / - / _）：后续通过跨国旗复现校验，防止误判地名
         m_weak = re.match(r"^([^\s\-_]{1,20})(?:\s+|\s*[-_]\s*)\S", stripped)
         if m_weak:
             cand = m_weak.group(1).strip()
@@ -317,43 +605,6 @@ def build_airport_map(node_names, forced_airport=None):
             raw_result[name] = DEFAULT_AIRPORT
 
     return {n: canonicalize_airport(ap) for n, ap in raw_result.items()}
-
-
-def discover_probes_and_nodes():
-    """自动发现全部生效的静态 IP 隐藏探针与候选节点（兼容 v3.3+「名称|键」及 v3.2 单键格式）。"""
-    _, all_proxies_resp = api_request("GET", "/proxies", timeout=8)
-    proxies_dict = (all_proxies_resp or {}).get("proxies", {})
-
-    probes = []
-    for pname in proxies_dict.keys():
-        if not pname.startswith(PROBE_PROXY_PREFIX):
-            continue
-        rest = pname[len(PROBE_PROXY_PREFIX):].strip()
-        if "|" in rest:
-            display_name, static_ip = rest.split("|", 1)
-            display_name = display_name.strip() or static_ip.strip()
-            static_ip = static_ip.strip()
-        else:
-            display_name = rest
-            static_ip = rest
-        probes.append({
-            "name": display_name,
-            "static_ip": static_ip,
-            "proxy_name": pname,
-        })
-
-    if not probes:
-        raise RuntimeError(
-            f"未找到前缀为「{PROBE_PROXY_PREFIX}」的隐藏探针。\n"
-            "请确认已更新 Scripts.js 至 v3.3+、在 Merge.yaml 填好有效静态 IP 并重载订阅。"
-        )
-
-    probe_group_info = proxies_dict.get(PROBE_GROUP)
-    if not probe_group_info or not isinstance(probe_group_info.get("all"), list):
-        raise RuntimeError(f"未找到隐藏策略组「{PROBE_GROUP}」，请确认已重载 Scripts v3.3+。")
-
-    all_nodes = probe_group_info.get("all", [])
-    return probes, all_nodes
 
 
 def match_probe_target(probes, target):
@@ -411,12 +662,25 @@ def choose_probes_for_benchmark(probes, target_arg, run_all):
     sys.exit(1)
 
 
-def test_one_node(probe_proxy_name, node_name):
-    """将隐藏前置组切换至目标机场节点，再探测「机场节点 -> 静态 IP -> TEST_URL」端到端延迟。"""
+def test_one_node(client, probe_proxy_name, node_name):
+    """
+    将隐藏前置组切换至目标机场节点，再探测「机场节点 -> 静态 IP -> TEST_URL」端到端延迟。
+    返回 (delay_ms_or_none, is_controller_conn_error)：
+      - PUT 阶段 400/404 视为订阅刷新导致节点失效，跳过不崩；
+      - PUT 阶段网络不可达视为控制端断连，上报给外层触发连续断连熔断。
+    """
     group_enc = urllib.parse.quote(PROBE_GROUP, safe="")
     probe_enc = urllib.parse.quote(probe_proxy_name, safe="")
 
-    api_request("PUT", f"/proxies/{group_enc}", {"name": node_name}, timeout=5)
+    try:
+        api_request(client, "PUT", f"/proxies/{group_enc}", {"name": node_name}, timeout=5)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise
+        return None, False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, True
+
     time.sleep(SWITCH_SETTLE_SEC)
 
     params = urllib.parse.urlencode({
@@ -426,18 +690,19 @@ def test_one_node(probe_proxy_name, node_name):
     })
     try:
         _, result = api_request(
+            client,
             "GET",
             f"/proxies/{probe_enc}/delay?{params}",
             timeout=(TIMEOUT_MS / 1000.0) + 3.0,
         )
         delay = result.get("delay") if isinstance(result, dict) else None
-        return float(delay) if isinstance(delay, (int, float)) and delay > 0 else None
+        return (float(delay) if isinstance(delay, (int, float)) and delay > 0 else None), False
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise
-        return None
-    except (urllib.error.URLError, TimeoutError):
-        return None
+        return None, False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, False
 
 
 def calc_single_run_eff_score(ok_delays, total_count, phase):
@@ -593,7 +858,6 @@ def query_ip_history_ranking(conn, static_ip, live_key_to_node, now_ts):
         w_eff = e["sum_w_eff"] / w
         w_avail = e["sum_w_avail"] / w
         w_avg = (e["sum_w_avg"] / e["sum_w_ok"]) if e["sum_w_ok"] > 0 else None
-        # 样本量少时向全局中位数收缩，减少偶发快/慢测速带来的排名震荡
         bayes_score = (w * w_eff + BAYES_PRIOR_M * global_prior) / (w + BAYES_PRIOR_M)
         ranking.append({
             "node_key": e["node_key"],
@@ -608,7 +872,6 @@ def query_ip_history_ranking(conn, static_ip, live_key_to_node, now_ts):
             "last_avg": e["last_avg"],
         })
 
-    # 排序优先级：达标可用率组 > 有存活记录组 > 全超时组；组内按历史分升序
     ranking.sort(key=lambda x: (0 if x["avail"] >= MIN_HISTORY_AVAIL else (1 if x["avail"] > 0 else 2), x["history_score"], -x["avail"]))
     return ranking
 
@@ -696,13 +959,7 @@ def query_global_history_ranking(conn, live_key_to_node, now_ts):
 
 
 def select_recommended_nodes(ip_ranking):
-    """
-    达标全量筛选（不设输出总上限）+ 无达标机场最优兜底 + 前 15 展示位多机场均衡排序：
-    1. 达标池：保留全部满足可用率与分数界限的节点
-    2. 机场兜底：无达标节点但非全超时（avail > 0）的机场保留最优 1 个；全超时机场跳过
-    3. 排序布局：[前 15 均衡展示区] -> [其余达标节点] -> [机场兜底节点]
-       同一机场内全程严格按历史分从优到劣排列，保证切回单机场时截取前 15 个即为该机场最优
-    """
+    """达标全量筛选（不设输出总上限）+ 无达标机场最优兜底 + 前 15 展示位多机场均衡排序。"""
     alive = [r for r in ip_ranking if r["avail"] > 0]
     if not alive:
         return [], {
@@ -713,7 +970,6 @@ def select_recommended_nodes(ip_ranking):
             "soft_cap": 0,
         }
 
-    # 阶段 1：计算动态达标阈值并收集全部达标节点
     avail_ok = [r for r in alive if r["avail"] >= MIN_HISTORY_AVAIL]
     if avail_ok:
         best_score = min(r["history_score"] for r in avail_ok)
@@ -733,7 +989,6 @@ def select_recommended_nodes(ip_ranking):
 
     qualified_airports = {r["airport"] for r in qualified}
 
-    # 阶段 2：为无达标节点但存在存活记录的机场挑选唯一最优兜底节点
     alive_by_airport = {}
     for r in alive:
         alive_by_airport.setdefault(r["airport"], []).append(r)
@@ -752,7 +1007,6 @@ def select_recommended_nodes(ip_ranking):
         key=lambda x: (0 if x["avail"] >= MIN_HISTORY_AVAIL else 1, x["history_score"], -x["avail"])
     )
 
-    # 阶段 3：仅对前 DISPLAY_TOP_LIMIT 位施加单机场软上限以平衡聚合展示，超出节点排至后段而非丢弃
     if len(qualified_airports) <= 1:
         soft_cap = DISPLAY_TOP_LIMIT
     elif len(qualified_airports) == 2:
@@ -787,15 +1041,22 @@ def select_recommended_nodes(ip_ranking):
     return ordered, meta
 
 
-def handle_list_targets(conn):
-    print("当前 Clash Verge 生效探针：")
-    try:
-        probes, _ = discover_probes_and_nodes()
-        for idx, p in enumerate(probes, 1):
-            last_iso = get_last_tested_iso(conn, p["static_ip"]) or "尚无测速记录"
-            print(f"  {idx}. {p['name']} | 存储键: {p['static_ip']} | 最近测速: {last_iso}")
-    except Exception as e:
-        print(f"  （未连接 Clash Verge 或无探针：{e}）")
+def handle_list_targets(conn, workspace, args):
+    print("已配置客户端连接状态：")
+    for cfg in CLIENTS:
+        client = dict(cfg)
+        if args.secret is not None:
+            client["secret"] = args.secret
+        ok, probes, all_nodes, sub_name, err = probe_client(client, timeout=1.5)
+        prof_tag = f"隔离库: {client['profile']}" if client.get("profile") else "主聚合库"
+        if ok:
+            sub_tag = f" | 订阅: {sub_name}" if sub_name else " | 订阅: (未透传)"
+            print(f"  - {client['name']} ({client['controller']}) | 在线 | {prof_tag}{sub_tag} | 探针 {len(probes)} 个 / 节点 {len(all_nodes)} 个")
+            for idx, p in enumerate(probes, 1):
+                last_iso = get_last_tested_iso(conn, p["static_ip"]) or "当前工作区无记录"
+                print(f"      {idx}. {p['name']} | 存储键: {p['static_ip']} | 最近测速: {last_iso}")
+        else:
+            print(f"  - {client['name']} ({client['controller']}) | 离线/不可用 | {prof_tag} | {err}")
 
     rows = conn.execute(
         """
@@ -805,15 +1066,21 @@ def handle_list_targets(conn):
         ORDER BY MAX(tested_at) DESC
         """
     ).fetchall()
-    print("\n历史数据库已记录静态 IP：")
+    print(f"\n当前工作区（{workspace['label']} -> {workspace['db']}）已记录静态 IP：")
     if not rows:
         print("  暂无记录。")
     else:
         for ip, run_cnt, last_time in rows:
             print(f"  - {ip} | 测速 {run_cnt} 次 | 最近: {last_time}")
 
+    profiles = list_existing_profiles()
+    if profiles:
+        print("\n已存在的隔离工作区（可用 --profile <名称> 查询或导出）：")
+        for p in profiles:
+            print(f"  - {p}")
 
-def handle_list_airports(conn):
+
+def handle_list_airports(conn, workspace):
     rows = conn.execute(
         """
         SELECT airport, COUNT(*) AS sample_cnt, COUNT(DISTINCT node_name) AS node_cnt, MAX(node_name)
@@ -822,6 +1089,7 @@ def handle_list_airports(conn):
         ORDER BY sample_cnt DESC
         """
     ).fetchall()
+    print(f"工作区：{workspace['label']} ({workspace['db']})")
     if not rows:
         print("历史数据库暂无任何记录。")
         return
@@ -900,15 +1168,15 @@ def format_node_comment(item):
     )
 
 
-def export_recommendations(export_entries, now_iso):
+def export_recommendations(export_entries, now_iso, workspace):
     """同步导出 Merge.yaml 片段（YAML）与 Worker/FlClash 私密配置片段（严格合法 JSON）。"""
     valid_entries = [e for e in export_entries if e["picked"]]
     if not valid_entries:
         return
 
-    # 1. 导出 Merge.yaml 片段
     yaml_lines = [
         f"# 导出时间: {now_iso}",
+        f"# 工作区: {workspace['label']}",
         f"# 说明: 按静态 IP 分段导出全部达标节点及单机场兜底节点（客户端每组自动截取命中的前 {DISPLAY_TOP_LIMIT} 个显示）。",
         "# 用法: 将对应静态 IP 下的 nodes: 块复制到 Merge.yaml 对应条目中即可。",
         "",
@@ -933,10 +1201,9 @@ def export_recommendations(export_entries, now_iso):
             )
         yaml_lines.append("")
 
-    with open(EXPORT_YAML_PATH, "w", encoding="utf-8") as f:
+    with open(workspace["yaml"], "w", encoding="utf-8") as f:
         f.write("\n".join(yaml_lines))
 
-    # 2. 导出 Cloudflare Worker / KV 私密配置用严格 JSON（无注释、无尾随逗号，可直接复制到 PRIVATE_CONFIG）
     json_entries = []
     for entry in valid_entries:
         meta = entry["meta"]
@@ -962,12 +1229,12 @@ def export_recommendations(export_entries, now_iso):
         if len(by_airport) > 1 or (len(by_airport) == 1 and DEFAULT_AIRPORT not in by_airport):
             item_obj["nodesByAirport"] = by_airport
 
-        # nodes 固定置于末尾，直接整段复制 `"nodes": [...]` 贴入 WorkerPrivateConfig.json 对应项末尾无尾随逗号冲突
         item_obj["nodes"] = [item["node_name"] for item in picked]
         json_entries.append(item_obj)
 
     json_payload = {
         "exportedAt": now_iso,
+        "workspace": workspace["label"],
         "usage": (
             '将对应静态 IP 下的 "nodes" 整段（或仅复制数组 [...]）直接覆盖到 '
             "Cloudflare KV / WorkerPrivateConfig.json 对应条目中；单机场按需选用 nodesByAirport。"
@@ -976,7 +1243,7 @@ def export_recommendations(export_entries, now_iso):
         "staticProxies": json_entries,
     }
 
-    with open(EXPORT_JSON_PATH, "w", encoding="utf-8") as f:
+    with open(workspace["json"], "w", encoding="utf-8") as f:
         json.dump(json_payload, f, ensure_ascii=False, indent=2)
         f.write("\n")
 
@@ -1079,8 +1346,8 @@ def print_global_report(global_ranking, airport_summary):
             )
 
 
-def run_benchmark_for_probe(conn, probe, candidates, airport_map, now_dt, now_ts, now_iso):
-    """对单个静态 IP 执行两阶段串行测速（全量初筛 + Top N 交叉复测）并落库。"""
+def run_benchmark_for_probe(client, conn, db_path, probe, candidates, airport_map, now_dt, now_ts, now_iso):
+    """对单个静态 IP 执行两阶段串行测速（全量初筛 + Top N 交叉复测）；异常或全超时自动熔断不写库。"""
     static_ip = probe["static_ip"]
     probe_proxy_name = probe["proxy_name"]
     detected_airports = sorted({airport_map[n] for n in candidates})
@@ -1094,27 +1361,59 @@ def run_benchmark_for_probe(conn, probe, candidates, airport_map, now_dt, now_ts
     print("\n=== 第一阶段：并发=1 全量初筛 ===")
 
     phase1_results = {}
+    consecutive_conn_errors = 0
+
     for idx, node in enumerate(candidates, 1):
-        delay = test_one_node(probe_proxy_name, node)
+        delay, conn_err = test_one_node(client, probe_proxy_name, node)
+        if conn_err:
+            consecutive_conn_errors += 1
+            print(f"[{idx:>3}/{len(candidates)}] 控制端断连 | [{airport_map[node]}] {node}")
+            if consecutive_conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS:
+                print(
+                    f"\n[熔断保护] 连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
+                    "疑似客户端退出或内核重启，已中止本轮测速且不写入数据库。"
+                )
+                return None
+        else:
+            consecutive_conn_errors = 0
+            status_str = f"{delay:.0f} ms" if delay is not None else "超时/失败"
+            print(f"[{idx:>3}/{len(candidates)}] {status_str:<10} | [{airport_map[node]}] {node}")
+
         phase1_results[node] = delay
-        status_str = f"{delay:.0f} ms" if delay is not None else "超时/失败"
-        print(f"[{idx:>3}/{len(candidates)}] {status_str:<10} | [{airport_map[node]}] {node}")
         time.sleep(SLEEP_BETWEEN_NODES)
 
     phase1_ok = [(n, d) for n, d in phase1_results.items() if d is not None]
+    if not phase1_ok:
+        print(
+            f"\n[熔断保护] 本轮全部 {len(candidates)} 个候选节点均超时/失败，"
+            "疑似本地断网、客户端异常或该静态 IP 临时维护，已跳过写入历史数据库以防拉低历史评分。"
+        )
+        return None
+
     phase1_ok.sort(key=lambda x: x[1])
     shortlist = [n for n, _ in phase1_ok[:TOP_N_VERIFY]]
 
-    # 交叉轮测而非单节点连测，降低瞬时波动对单个节点的偏向
     phase2_samples = {n: [] for n in shortlist}
     if shortlist and VERIFY_ROUNDS > 0:
         print(f"\n=== 第二阶段：Top {len(shortlist)} 节点 {VERIFY_ROUNDS} 轮交叉复测 ===")
         for r in range(1, VERIFY_ROUNDS + 1):
             print(f"--- 第 {r}/{VERIFY_ROUNDS} 轮 ---")
             for node in shortlist:
-                delay = test_one_node(probe_proxy_name, node)
+                delay, conn_err = test_one_node(client, probe_proxy_name, node)
+                if conn_err:
+                    consecutive_conn_errors += 1
+                    print(f"  控制端断连 | [{airport_map[node]}] {node}")
+                    if consecutive_conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS:
+                        print(
+                            f"\n[熔断保护] 复测阶段连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
+                            "已中止本轮测速且不写入数据库。"
+                        )
+                        return None
+                else:
+                    consecutive_conn_errors = 0
+                    print(f"  {f'{delay:.0f} ms' if delay is not None else '失败':<8} | [{airport_map[node]}] {node}")
+
                 phase2_samples[node].append(delay)
-                print(f"  {f'{delay:.0f} ms' if delay is not None else '失败':<8} | [{airport_map[node]}] {node}")
                 time.sleep(SLEEP_BETWEEN_NODES)
 
     records = []
@@ -1147,14 +1446,21 @@ def run_benchmark_for_probe(conn, probe, candidates, airport_map, now_dt, now_ts
             "rel_score": 0.0,
         })
 
+    if not any(r["ok_count"] > 0 for r in records):
+        print(
+            "\n[熔断保护] 复测后全批次有效样本为 0，疑似网络中断，已跳过写入历史数据库。"
+        )
+        return None
+
     batch_median = compute_relative_scores(records)
     run_id = save_run_to_db(conn, now_ts, now_iso, static_ip, peak, records, batch_median)
-    print(f"\n已写入历史数据库（批次 #{run_id}，路径：{DB_PATH}）")
+    print(f"\n已写入历史数据库（批次 #{run_id}，路径：{db_path}）")
     return records
 
-def acquire_bench_lock():
-    """获取系统级互斥锁，防止定时任务与手动测速并发冲突；进程异常退出时由系统自动释放。"""
-    fp = open(LOCK_PATH, "a+", encoding="utf-8")
+
+def acquire_global_lock():
+    """获取全局唯一互斥锁，确保整机同一时刻严格只有 1 个测速进程运行。"""
+    fp = open(GLOBAL_LOCK_PATH, "a+", encoding="utf-8")
     try:
         fp.seek(0)
         if os.name == "nt":
@@ -1169,7 +1475,7 @@ def acquire_bench_lock():
         return None
 
 
-def release_bench_lock(fp):
+def release_global_lock(fp):
     if fp is None:
         return
     try:
@@ -1185,15 +1491,97 @@ def release_bench_lock(fp):
     finally:
         fp.close()
 
+
+def resolve_initial_profile(args, active_client=None):
+    """确定显式工作区名：--force-main > --profile > 客户端绑定 profile > --airport > 主聚合库。"""
+    if args.force_main:
+        return None
+    if args.profile:
+        return args.profile
+    if active_client and active_client.get("profile"):
+        return active_client["profile"]
+    if args.airport:
+        return args.airport
+    return None
+
+
+def pick_isolated_profile_name(detected_sub_name, detected_airports, active_client):
+    """生成隔离工作区目录名：优先真实订阅名 > 唯一识别机场名 > 客户端兜底名。"""
+    if detected_sub_name:
+        return detected_sub_name
+    if len(detected_airports) == 1 and detected_airports[0] != DEFAULT_AIRPORT:
+        return detected_airports[0]
+    client_name = active_client["name"] if active_client else "client"
+    return f"single_{client_name}"
+
+
+def resolve_workspace_with_guard(args, active_client, detected_sub_name, detected_airports):
+    """
+    双层隔离校验，返回 (workspace, isolation_reason)：
+      第一层：若配置了 MAIN_SUBSCRIPTION_NAMES 且客户端透传了真实订阅名，不在白名单内一律强制隔离；
+      第二层：兜底交集校验，防止单机场节点带 [中转]/[家宽] 等标签前缀绕过单机场检测。
+    """
+    initial_profile = resolve_initial_profile(args, active_client)
+    workspace = resolve_workspace_paths(initial_profile)
+
+    if not workspace["is_main"] or args.force_main or args.profile:
+        return workspace, None
+
+    # 第一层：客户端透传的真实订阅名白名单校验
+    if MAIN_SUBSCRIPTION_NAMES and detected_sub_name:
+        allowed = {s.strip().lower() for s in MAIN_SUBSCRIPTION_NAMES if s.strip()}
+        if detected_sub_name.strip().lower() in allowed:
+            return workspace, None
+        iso_ws = resolve_workspace_paths(detected_sub_name)
+        return iso_ws, f"当前订阅「{detected_sub_name}」不在 MAIN_SUBSCRIPTION_NAMES 白名单中"
+
+    # 第二层：未配置订阅白名单或客户端未透传订阅名时，使用已知/主库机场交集兜底
+    if not AUTO_ISOLATE_SINGLE_AIRPORT:
+        return workspace, None
+
+    main_db_airports = get_db_canonical_airports(workspace["db"])
+    known_airports = (
+        {canonicalize_airport(a) for a in KNOWN_AIRPORTS if str(a or "").strip()}
+        | {canonicalize_airport(v) for v in AIRPORT_ALIASES.values() if str(v or "").strip()}
+    )
+    known_airports.discard(DEFAULT_AIRPORT)
+    trusted_airports = main_db_airports | known_airports
+
+    real_detected = {a for a in detected_airports if a != DEFAULT_AIRPORT}
+    iso_name = pick_isolated_profile_name(detected_sub_name, detected_airports, active_client)
+
+    if len(detected_airports) == 1 and (len(trusted_airports) >= 2 or bool(MAIN_SUBSCRIPTION_NAMES)):
+        iso_ws = resolve_workspace_paths(iso_name)
+        return iso_ws, f"当前仅识别到单家机场（{detected_airports[0]}）"
+
+    if len(trusted_airports) >= 2:
+        overlap = real_detected & trusted_airports
+        if len(overlap) < 2:
+            iso_ws = resolve_workspace_paths(iso_name)
+            return (
+                iso_ws,
+                f"当前订阅仅命中 {len(overlap)} 家主库/已知机场（需 >=2 家才允许写主库，防止线路标签前缀绕过隔离）",
+            )
+
+    return workspace, None
+
+
 def main():
     parser = argparse.ArgumentParser(description="Clash 多静态 IP 链式代理低并发测速与历史评分工具")
+    parser.add_argument("--init-config", action="store_true", help="在 results/ 下生成本地隐私配置模板 bench_config.local.json")
+    parser.add_argument("--client", default=None, help="指定 CLIENTS 中的客户端名称（如 verge / exclusive）")
+    parser.add_argument("--controller", default=None, help="临时指定外部控制地址（如 http://127.0.0.1:9090）")
+    parser.add_argument("--secret", default=None, help="临时覆盖外部控制密钥")
+    parser.add_argument("--profile", default=None, help="指定数据隔离工作区名（存放于 results/profiles/<名称>/；填 main 使用主库）")
+    parser.add_argument("--force-main", action="store_true", help="强制读写主聚合库 results/（跳过双层隔离保护）")
+    parser.add_argument("--only-main", action="store_true", help="仅允许在主聚合订阅下执行测速，否则安全跳过（适合定时任务）")
     parser.add_argument("--target", default=None, help="指定目标静态 IP（填 Merge.yaml 中的 name 或 IP:端口）")
     parser.add_argument("--ip", default=None, help="--target 的别名（兼容旧用法）")
     parser.add_argument("--all", action="store_true", help="对当前全部静态 IP 探针串行轮测（或在 --report-only 下查看全部）")
-    parser.add_argument("--airport", default=None, help="强制指定本次订阅归属的机场名（适合单机场订阅）")
+    parser.add_argument("--airport", default=None, help="强制指定本次订阅归属的机场名（适合单机场订阅；未传 --profile 时自动隔离）")
     parser.add_argument("--report-only", action="store_true", help="仅查看历史榜单并重新导出推荐文件，不执行新测速")
-    parser.add_argument("--list-targets", action="store_true", help="列出当前生效探针与历史库内全部静态 IP")
-    parser.add_argument("--list-airports", action="store_true", help="列出历史数据库中所有机场名与示例节点")
+    parser.add_argument("--list-targets", action="store_true", help="列出全部客户端状态、生效探针与历史工作区")
+    parser.add_argument("--list-airports", action="store_true", help="列出指定工作区历史数据库中的所有机场名")
     parser.add_argument(
         "--merge-airport",
         nargs=2,
@@ -1214,57 +1602,93 @@ def main():
     parser.add_argument("--yes", action="store_true", help="配合 --merge-airport 跳过交互确认")
     args = parser.parse_args()
 
+    if args.init_config:
+        handle_init_config()
+        return
+
+    try:
+        loaded_cfg = load_local_config()
+        if loaded_cfg:
+            print(f"已加载本地隐私配置：{loaded_cfg}")
+    except Exception as e:
+        print(f"配置加载失败：{e}")
+        sys.exit(1)
+
     target_arg = args.target or args.ip
-
-    conn = sqlite3.connect(DB_PATH)
-    init_db(conn)
-
     now_dt = datetime.datetime.now()
     now_ts = int(now_dt.timestamp())
     now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = None
     lock_fp = None
 
     try:
-        if args.list_targets:
-            handle_list_targets(conn)
+        # 1. 离线数据库管理命令（无需强连客户端）
+        if args.list_targets or args.list_airports or args.merge_airport:
+            cfg_client = find_configured_client(args.client) if args.client else None
+            workspace = resolve_workspace_paths(resolve_initial_profile(args, cfg_client))
+            conn = sqlite3.connect(workspace["db"])
+            init_db(conn)
+
+            if args.list_targets:
+                handle_list_targets(conn, workspace, args)
+            elif args.list_airports:
+                handle_list_airports(conn, workspace)
+            elif args.merge_airport:
+                handle_merge_airport(
+                    conn,
+                    args.merge_airport[0],
+                    args.merge_airport[1],
+                    replace_pair=args.replace_text,
+                    keep_node_name=args.keep_node_name,
+                    auto_yes=args.yes,
+                )
             return
 
-        if args.list_airports:
-            handle_list_airports(conn)
-            return
-
-        if args.merge_airport:
-            handle_merge_airport(
-                conn,
-                args.merge_airport[0],
-                args.merge_airport[1],
-                replace_pair=args.replace_text,
-                keep_node_name=args.keep_node_name,
-                auto_yes=args.yes,
-            )
-            return
-
-        # 仅出榜与刷新导出模式（支持连接 Clash Verge 过滤当前存活节点，也支持离线读库）
+        # 2. 仅出榜与刷新导出模式
         if args.report_only:
+            active_client = None
+            probes = []
+            all_nodes = []
+            detected_sub_name = None
             live_key_to_node = None
             report_targets = []
+
             try:
-                probes, all_nodes = discover_probes_and_nodes()
-                airport_map = build_airport_map(all_nodes, args.airport)
+                active_client, probes, all_nodes, detected_sub_name = resolve_active_client(args, allow_interactive=True)
+            except Exception:
+                active_client = find_configured_client(args.client) if args.client else None
+
+            if all_nodes:
+                effective_airport = args.airport or (active_client.get("airport") if active_client else None)
+                airport_map = build_airport_map(all_nodes, effective_airport)
+                detected_airports = sorted({airport_map[n] for n in all_nodes})
+                workspace, iso_reason = resolve_workspace_with_guard(
+                    args, active_client, detected_sub_name, detected_airports
+                )
+                if iso_reason:
+                    print(f"[隔离定位] {iso_reason} -> 使用工作区 {workspace['dir']}")
                 live_key_to_node = {
                     make_node_key(n, airport_map[n], airport_map[n]): n
                     for n in all_nodes
                 }
+            else:
+                workspace = resolve_workspace_paths(resolve_initial_profile(args, active_client))
+
+            conn = sqlite3.connect(workspace["db"])
+            init_db(conn)
+            print(f"当前工作区：{workspace['label']} ({workspace['dir']})")
+
+            if probes:
                 if target_arg:
                     try:
                         p = match_probe_target(probes, target_arg)
                         report_targets = [{"name": p["name"], "static_ip": p["static_ip"]}]
                     except RuntimeError:
-                        # 允许查询数据库中存在但当前未启用的历史静态 IP
                         report_targets = [{"name": target_arg, "static_ip": target_arg}]
                 else:
                     report_targets = [{"name": p["name"], "static_ip": p["static_ip"]} for p in probes]
-            except Exception:
+            else:
                 if target_arg:
                     report_targets = [{"name": target_arg, "static_ip": target_arg}]
                 elif args.all:
@@ -1277,9 +1701,9 @@ def main():
                     if row:
                         report_targets = [{"name": row[0], "static_ip": row[0]}]
                 if not report_targets:
-                    print("数据库尚无历史记录，且无法连接 Clash Verge 外部控制。")
+                    print("当前工作区尚无历史记录，且未连接到任何可用客户端。")
                     sys.exit(1)
-                print("提示：未连接 Clash Verge，以下为离线历史榜单。")
+                print("提示：未连接在线客户端，以下为离线历史榜单。")
 
             export_entries = []
             for t in report_targets:
@@ -1297,36 +1721,30 @@ def main():
 
             global_ranking, airport_summary = query_global_history_ranking(conn, live_key_to_node, now_ts)
             print_global_report(global_ranking, airport_summary)
-            export_recommendations(export_entries, now_iso)
+            export_recommendations(export_entries, now_iso, workspace)
             if any(e["picked"] for e in export_entries):
                 print(
                     f"\n已更新导出文件：\n"
-                    f"  - YAML (Merge): {EXPORT_YAML_PATH}\n"
-                    f"  - JSON (Worker/FlClash): {EXPORT_JSON_PATH}"
+                    f"  - YAML (Merge): {workspace['yaml']}\n"
+                    f"  - JSON (Worker/FlClash): {workspace['json']}"
                 )
             return
 
-        # 正常测速流程
-        lock_fp = acquire_bench_lock()
+        # 3. 正常测速流程：先获取全局唯一互斥锁，再探测客户端与订阅归属
+        lock_fp = acquire_global_lock()
         if lock_fp is None:
-            print("检测到已有测速任务正在运行，本次已自动退出（避免并发切换前置节点污染样本）。")
+            print("检测到已有测速任务正在运行，本次已自动退出（严格保障整机并发=1，避免互相切换前置节点）。")
             return
-        try:
-            all_probes, all_nodes = discover_probes_and_nodes()
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                print("鉴权失败：请检查脚本中的 SECRET 是否与 Clash Verge 外部控制一致。")
-            else:
-                print(f"API 返回异常状态码：{e.code}")
-            sys.exit(1)
-        except Exception as e:
-            print(f"初始化失败：{e}")
-            sys.exit(1)
 
         try:
-            selected_probes = choose_probes_for_benchmark(all_probes, target_arg, args.all)
+            active_client, all_probes, all_nodes, detected_sub_name = resolve_active_client(
+                args, allow_interactive=not args.only_main
+            )
         except Exception as e:
-            print(f"目标选择失败：{e}")
+            if args.only_main:
+                print(f"[跳过] --only-main 模式下未连接到主客户端：{e}")
+                return
+            print(f"初始化失败：{e}")
             sys.exit(1)
 
         candidates = [
@@ -1338,26 +1756,67 @@ def main():
             print("没有符合筛选条件的候选节点。")
             sys.exit(1)
 
-        airport_map = build_airport_map(all_nodes, args.airport)
+        effective_airport = args.airport or active_client.get("airport")
+        airport_map = build_airport_map(all_nodes, effective_airport)
+        detected_airports = sorted({airport_map[n] for n in candidates})
+
+        workspace, iso_reason = resolve_workspace_with_guard(
+            args, active_client, detected_sub_name, detected_airports
+        )
+
+        # --only-main 安全拒止：非主聚合订阅时直接跳过，不写库也不发起测速请求
+        if args.only_main and not workspace["is_main"]:
+            reason_text = iso_reason or f"当前客户端绑定隔离工作区 ({workspace['label']})"
+            print(f"[跳过] --only-main 模式仅对主聚合订阅执行测速（拦截原因：{reason_text}），本次已安全跳过。")
+            return
+
+        if iso_reason:
+            print(
+                f"[隔离保护] {iso_reason}，已自动切换至独立工作区 {workspace['dir']}，"
+                "不会影响主聚合库与主导出文件（确需写主库请加 --force-main）。"
+            )
+
+        sub_info = f" | 订阅：{detected_sub_name}" if detected_sub_name else ""
+        print(f"已连接客户端：{active_client['name']} ({active_client['controller']}){sub_info}")
+        print(f"当前工作区：{workspace['label']} ({workspace['dir']})")
+
+        conn = sqlite3.connect(workspace["db"])
+        init_db(conn)
+
+        try:
+            selected_probes = choose_probes_for_benchmark(all_probes, target_arg, args.all)
+        except Exception as e:
+            print(f"目标选择失败：{e}")
+            sys.exit(1)
+
         live_key_to_node = {
             make_node_key(n, airport_map[n], airport_map[n]): n
             for n in all_nodes
         }
 
-        # 串行轮测所选静态 IP（因共用同一个 🧪 测速前置 组，不可多进程并发执行）
         tested_records_by_ip = {}
+        completed_ips = set()
         for probe in selected_probes:
             run_dt = datetime.datetime.now()
             run_ts = int(run_dt.timestamp())
             run_iso = run_dt.strftime("%Y-%m-%d %H:%M:%S")
-            records = run_benchmark_for_probe(conn, probe, candidates, airport_map, run_dt, run_ts, run_iso)
-            tested_records_by_ip[probe["static_ip"]] = records
+            records = run_benchmark_for_probe(
+                active_client, conn, workspace["db"], probe, candidates, airport_map, run_dt, run_ts, run_iso
+            )
+            if records is not None:
+                tested_records_by_ip[probe["static_ip"]] = records
+                completed_ips.add(probe["static_ip"])
+
+        if not completed_ips:
+            print("\n本轮所有目标均触发熔断保护，未写入历史数据库且未覆盖现有导出文件。")
+            return
 
         report_ts = int(datetime.datetime.now().timestamp())
         report_iso = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        selected_ip_set = {p["static_ip"] for p in selected_probes}
         for probe in selected_probes:
+            if probe["static_ip"] not in completed_ips:
+                continue
             ip_ranking = query_ip_history_ranking(conn, probe["static_ip"], live_key_to_node, report_ts)
             picked, meta = select_recommended_nodes(ip_ranking)
             print_single_ip_report(
@@ -1372,11 +1831,10 @@ def main():
         global_ranking, airport_summary = query_global_history_ranking(conn, live_key_to_node, report_ts)
         print_global_report(global_ranking, airport_summary)
 
-        # 汇集当前全部生效静态 IP 的历史推荐统一导出，避免单测某一个 IP 时覆盖其它 IP 的导出段落
         export_entries = []
         for probe in all_probes:
             ip_ranking = query_ip_history_ranking(conn, probe["static_ip"], live_key_to_node, report_ts)
-            if not ip_ranking and probe["static_ip"] not in selected_ip_set:
+            if not ip_ranking and probe["static_ip"] not in completed_ips:
                 continue
             picked, meta = select_recommended_nodes(ip_ranking)
             last_iso = get_last_tested_iso(conn, probe["static_ip"]) or report_iso
@@ -1388,16 +1846,17 @@ def main():
                 "meta": meta,
             })
 
-        export_recommendations(export_entries, report_iso)
+        export_recommendations(export_entries, report_iso, workspace)
         if any(e["picked"] for e in export_entries):
             print(
                 f"\n已更新导出文件：\n"
-                f"  - YAML (Merge): {EXPORT_YAML_PATH}\n"
-                f"  - JSON (Worker/FlClash): {EXPORT_JSON_PATH}"
+                f"  - YAML (Merge): {workspace['yaml']}\n"
+                f"  - JSON (Worker/FlClash): {workspace['json']}"
             )
     finally:
-        release_bench_lock(lock_fp)
-        conn.close()
+        release_global_lock(lock_fp)
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":
