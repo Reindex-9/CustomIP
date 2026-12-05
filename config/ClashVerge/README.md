@@ -27,10 +27,8 @@ Merge.yaml 对应字段 > 旧版 static-proxy > REMOTE_STATIC_CONFIG（Worker �
 ## 多端部署指南
 
 ### 1. Clash Verge（桌面端推荐）
-1. 在「全局扩展脚本」中导入或粘贴 `Scripts.js`：
-   ```text
-   [https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/config/ClashVerge/Scripts.js](https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/config/ClashVerge/Scripts.js)
-   ```
+1. 在「全局扩展脚本」中导入或粘贴 `Scripts.js`：[https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/config/ClashVerge/Scripts.js](https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/config/ClashVerge/Scripts.js)
+   
 2. 复制 [`Merge.yaml`](./Merge.yaml) 模板内容到客户端「全局扩展覆写（Merge）」，按需填写静态 IP `endpoint`（如 `ip:port:user:pass`）、前置 `nodes` 列表与 `window-listeners` 端口。
 3. 刷新订阅即可生效；后续更新公开 `Scripts.js` 不会覆盖本地 `Merge.yaml` 中的隐私配置。
 
