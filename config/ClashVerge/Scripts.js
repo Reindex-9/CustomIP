@@ -891,11 +891,26 @@ function buildRulesAndDns(config) {
   });
   config["rule-providers"] = ruleProviders;
 
-  const toRuleLines = list => list.map(item =>
-    item.noResolve
-      ? `RULE-SET,script_${item.id},${item.group},no-resolve`
-      : `RULE-SET,script_${item.id},${item.group}`
-  );
+  // 校验目标策略组是否存在，防止当前订阅缺少某地区节点（如港澳台）时引发内核校验失败
+  const validTargets = new Set([
+    "DIRECT",
+    "REJECT",
+    ...(Array.isArray(config["proxy-groups"]) ? config["proxy-groups"].map(g => g.name) : [])
+  ]);
+  const defaultFallback = validTargets.has("✈️ Overseas") ? "✈️ Overseas" : "DIRECT";
+
+  const resolveRuleGroup = item => {
+    if (validTargets.has(item.group)) return item.group;
+    if (item.fallback && validTargets.has(item.fallback)) return item.fallback;
+    return defaultFallback;
+  };
+
+  const toRuleLines = list => list.map(item => {
+    const targetGroup = resolveRuleGroup(item);
+    return item.noResolve
+      ? `RULE-SET,script_${item.id},${targetGroup},no-resolve`
+      : `RULE-SET,script_${item.id},${targetGroup}`;
+  });
 
   // 规则顺序：局域网/NTP -> 探测屏蔽 -> 策略与广告 -> 可切属地国内站 -> 国内与 Apple -> 海外 QUIC 阻断 -> 海外业务 -> 国内 IP/兜底
   config.rules = [
@@ -921,13 +936,15 @@ function buildRulesAndDns(config) {
 
   const nameserverPolicy = {};
   Object.entries(dnsCfg.extraForeignPolicy).forEach(([domain, group]) => {
-    nameserverPolicy[domain] = foreignDohViaGroup(group);
+    const targetGroup = validTargets.has(group) ? group : defaultFallback;
+    nameserverPolicy[domain] = foreignDohViaGroup(targetGroup);
   });
   allRulesets.forEach(item => {
-    if (item.group === "REJECT" || item.noResolve) return;
-    nameserverPolicy[`rule-set:script_${item.id}`] = directDnsGroups.has(item.group)
+    const targetGroup = resolveRuleGroup(item);
+    if (targetGroup === "REJECT" || item.noResolve) return;
+    nameserverPolicy[`rule-set:script_${item.id}`] = directDnsGroups.has(targetGroup)
       ? dnsCfg.cnEncrypted
-      : foreignDohViaGroup(item.group);
+      : foreignDohViaGroup(targetGroup);
   });
 
   const { shared, fakeIpOnly } = USER_CONFIG.tuning.bypassDomains;
@@ -949,7 +966,6 @@ function buildRulesAndDns(config) {
     "nameserver-policy": nameserverPolicy
   };
 }
-
 
 // --- 纯工具函数 -----------------------------------------------------------
 
