@@ -138,7 +138,7 @@ python bench_static_chain.py --merge-airport "旧机场名" "新机场名"
 ```
 
 ### 定时自动测速
-- **Windows**：使用同目录的 [`setup_bench_task.ps1`](./setup_bench_task.ps1) 注册任务计划（默认每日 `11:00`、`16:00`、`20:30`、`22:45` 执行，后台静默运行、支持开机补跑与防重叠）。脚本默认锁定 `$ClientName = "verge"` 与 `$OnlyMain = $true`，当定时触发时若 Clash Verge 未启动或正停留在单机场订阅，会直接记录日志并安全跳过。在脚本所在目录打开终端执行：
+- **Windows**：使用同目录的 [`setup_bench_task.ps1`](./setup_bench_task.ps1) 注册任务计划（默认每日 `11:00`、`16:00`、`20:30`、`22:45` 执行，后台静默运行、支持开机补跑与防重叠）。脚本默认锁定 `$ClientName = "verge"` 与 `$OnlyMain = $true`，当定时触发时若 Clash Verge 未启动或正停留在单机场订阅，会直接记录日志并安全跳过。在脚本所在目录右键打开终端，执行：
   ```powershell
   # 注册或更新定时任务（如需调整时间或客户端，先修改脚本顶部配置区再重新执行）
   powershell -ExecutionPolicy Bypass -File .\setup_bench_task.ps1
