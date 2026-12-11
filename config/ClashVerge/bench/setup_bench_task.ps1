@@ -115,9 +115,17 @@ New-Item -ItemType Directory -Force -Path '$EscOutDir' | Out-Null
 "@
 
 $EncodedCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($RunnerScript))
+
+$VbsPath = Join-Path $OutDir "run_hidden.vbs"
+$VbsContent = @"
+Set shell = CreateObject("WScript.Shell")
+shell.Run "powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $EncodedCmd", 0, True
+"@
+Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
+
 $Action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $EncodedCmd"
+    -Execute "wscript.exe" `
+    -Argument "//B //Nologo `"$VbsPath`""
 
 $Triggers = @($ScheduleTimes | ForEach-Object {
     New-ScheduledTaskTrigger -Daily -At $_
