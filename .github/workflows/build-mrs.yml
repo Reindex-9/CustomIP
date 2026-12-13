@@ -24,24 +24,19 @@ jobs:
   build-and-publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout main repository
-        uses: actions/checkout@v4
-        with:
-          path: repo
-
-      - name: Checkout existing mrs-rules branch (cache & diff baseline)
-        id: checkout_prev
-        continue-on-error: true
-        uses: actions/checkout@v4
-        with:
-          ref: mrs-rules
-          path: prev-mrs
-          fetch-depth: 1
-
-      - name: Setup Python 3
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Clone main and existing mrs-rules branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git clone --depth 1 --branch main "${REPO_URL}" repo
+          if git ls-remote --exit-code --heads "${REPO_URL}" mrs-rules >/dev/null 2>&1; then
+            git clone --depth 1 --branch mrs-rules "${REPO_URL}" prev-mrs
+          else
+            echo "mrs-rules branch does not exist yet; will initialize on first publish."
+          fi
+          python3 --version
 
       - name: Download latest official Mihomo binary
         env:
@@ -61,21 +56,23 @@ jobs:
           with urllib.request.urlopen(req, timeout=30) as resp:
               data = json.load(resp)
           assets = data.get("assets", [])
-          # 优先选择 linux-amd64-compatible（兼容所有 x86_64 CPU），回退标准 linux-amd64
+          # 优先选择 linux-amd64-compatible（兼容所有 x86_64 CPU），依次回退 v1 与标准构建
           patterns = [
-              r"^mihomo-linux-amd64-compatible-v[0-9.]+\.gz$",
-              r"^mihomo-linux-amd64-v[0-9.]+\.gz$",
+              r"^mihomo-linux-amd64-compatible-v[0-9A-Za-z._-]+\.gz$",
+              r"^mihomo-linux-amd64-v1-v[0-9A-Za-z._-]+\.gz$",
+              r"^mihomo-linux-amd64-v[0-9]+\.[0-9A-Za-z._-]+\.gz$",
           ]
           for pat in patterns:
               for a in assets:
                   if re.match(pat, a.get("name", "")):
                       print(a["browser_download_url"])
                       raise SystemExit(0)
-          raise SystemExit("未在 MetaCubeX/mihomo 最新 Release 中找到匹配的 linux-amd64 资源")
+          names = [a.get("name", "") for a in assets if "linux-amd64" in a.get("name", "")]
+          raise SystemExit(f"No matching linux-amd64 asset found. Candidates: {names}")
           PY
           )
           echo "Downloading: ${ASSET_URL}"
-          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "${ASSET_URL}" -o mihomo.gz
+          curl -fsSL "${ASSET_URL}" -o mihomo.gz
           gzip -df mihomo.gz
           chmod +x mihomo
           ./mihomo -v
@@ -94,6 +91,8 @@ jobs:
             --mihomo ./mihomo
 
       - name: Publish artifacts to mrs-rules branch (only when rules changed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           CHANGED=0
@@ -108,7 +107,7 @@ jobs:
           fi
 
           if [ "${CHANGED}" -eq 0 ]; then
-            echo "所有 .mrs 与残余 .list 产物均无变化，跳过本次分支推送。"
+            echo "No changes in .mrs or residual .list artifacts; skipping publish."
             exit 0
           fi
 
@@ -121,10 +120,8 @@ jobs:
 
           cp -r ../dist/* .
           git add -A
-          SUMMARY=$(python3 -c 'import json; s=json.load(open("manifest.json"))["summary"]; print(f"dom={s[\"compiledDomainRules\"]} ip={s[\"compiledIpCidrs\"]} cls={s[\"residualClassicalRules\"]}")')
+          SUMMARY=$(python3 -c 'import json; s=json.load(open("manifest.json"))["summary"]; print("dom={} ip={} cls={}".format(s["compiledDomainRules"], s["compiledIpCidrs"], s["residualClassicalRules"]))')
           git commit -m "chore(mrs): rebuild rules (${SUMMARY})"
 
-          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git push --force "${REMOTE_URL}" HEAD:mrs-rules
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

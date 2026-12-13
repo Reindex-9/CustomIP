@@ -208,8 +208,8 @@ const USER_CONFIG = {
       // 显式锁死直连国内加密 DNS 的域名（含 .cn 与系统连通性/推送，防默认海外 DoH 拖慢或异常）
       extraDirectPolicy: [
         "+.cn",
-        "*.lan",
-        "*.local",
+        "+.lan",
+        "+.local",
         "localhost",
         "captive.apple.com",
         "+.push.apple.com"
