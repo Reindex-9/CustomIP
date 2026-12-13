@@ -1,0 +1,309 @@
+{
+  "builtAtUtc": "2026-12-13T19:16:10Z",
+  "summary": {
+    "sources": 27,
+    "rawRulesTotal": 21113,
+    "compiledDomainRules": 11622,
+    "compiledIpCidrs": 8487,
+    "residualClassicalRules": 162,
+    "overseasQuicDomains": 6705
+  },
+  "verification": {
+    "domain_vectors": 25169,
+    "ip_vectors": 22427,
+    "keyword_vectors": 108,
+    "process_vectors": 37,
+    "diff": 0
+  },
+  "fallbackWarnings": [],
+  "files": {
+    "domain/lan_direct.mrs": {
+      "group": "DIRECT",
+      "rules": 24,
+      "bytes": 308,
+      "sha256": "ab75bad006a94b6d"
+    },
+    "classical/lan_direct.list": {
+      "group": "DIRECT",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/policy_customip.mrs": {
+      "group": "🚩 CustomIP",
+      "rules": 4,
+      "bytes": 128,
+      "sha256": "6b7717caf5499989"
+    },
+    "classical/policy_customip.list": {
+      "group": "🚩 CustomIP",
+      "rules": 2,
+      "bytes": 43,
+      "sha256": "b9da9de04074dc65"
+    },
+    "domain/policy_direct.mrs": {
+      "group": "DIRECT",
+      "rules": 35,
+      "bytes": 567,
+      "sha256": "cc24afdb5797a8a8"
+    },
+    "classical/policy_direct.list": {
+      "group": "DIRECT",
+      "rules": 1,
+      "bytes": 26,
+      "sha256": "78df4e56feaad8b9"
+    },
+    "domain/policy_proxy.mrs": {
+      "group": "✈️ Overseas",
+      "rules": 6,
+      "bytes": 143,
+      "sha256": "fd15455f0a308fc9"
+    },
+    "classical/policy_proxy.list": {
+      "group": "✈️ Overseas",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/policy_hktw.mrs": {
+      "group": "🇨🇳 港澳台",
+      "rules": 0,
+      "bytes": 54,
+      "sha256": "2f319131fd17b48e"
+    },
+    "classical/policy_hktw.list": {
+      "group": "🇨🇳 港澳台",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/policy_unban.mrs": {
+      "group": "DIRECT",
+      "rules": 30,
+      "bytes": 414,
+      "sha256": "2e2b92901a0a3e92"
+    },
+    "classical/policy_unban.list": {
+      "group": "DIRECT",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/policy_reject.mrs": {
+      "group": "REJECT",
+      "rules": 1697,
+      "bytes": 13064,
+      "sha256": "3b31b3e2420b4cd7"
+    },
+    "classical/policy_reject.list": {
+      "group": "REJECT",
+      "rules": 24,
+      "bytes": 574,
+      "sha256": "8c2e02ae68d8a96a"
+    },
+    "domain/cn_ipmodify.mrs": {
+      "group": "🌎️ IPmodify",
+      "rules": 4,
+      "bytes": 114,
+      "sha256": "71da163a1698ccb0"
+    },
+    "classical/cn_ipmodify.list": {
+      "group": "🌎️ IPmodify",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/cn_direct.mrs": {
+      "group": "DIRECT",
+      "rules": 591,
+      "bytes": 4151,
+      "sha256": "1ceccbe429c5f538"
+    },
+    "classical/cn_direct.list": {
+      "group": "DIRECT",
+      "rules": 16,
+      "bytes": 356,
+      "sha256": "e2d17ea39f6bcd47"
+    },
+    "domain/cn_apple.mrs": {
+      "group": "🔘 Option",
+      "rules": 1497,
+      "bytes": 15653,
+      "sha256": "7aa4f22e91124c32"
+    },
+    "classical/cn_apple.list": {
+      "group": "🔘 Option",
+      "rules": 20,
+      "bytes": 556,
+      "sha256": "3c8d5ce82b32927e"
+    },
+    "domain/overseas_ai.mrs": {
+      "group": "🚩 CustomIP",
+      "rules": 72,
+      "bytes": 1027,
+      "sha256": "d8a4e343e4eba267"
+    },
+    "classical/overseas_ai.list": {
+      "group": "🚩 CustomIP",
+      "rules": 10,
+      "bytes": 255,
+      "sha256": "60fab180625aed1b"
+    },
+    "domain/overseas_youtube.mrs": {
+      "group": "▶️ YouTube",
+      "rules": 175,
+      "bytes": 1295,
+      "sha256": "d91079acc7367998"
+    },
+    "classical/overseas_youtube.list": {
+      "group": "▶️ YouTube",
+      "rules": 1,
+      "bytes": 23,
+      "sha256": "eaf06b6a4b3a4092"
+    },
+    "domain/overseas_google.mrs": {
+      "group": "🚩 CustomIP",
+      "rules": 9,
+      "bytes": 153,
+      "sha256": "39ddd51fc0c540f3"
+    },
+    "classical/overseas_google.list": {
+      "group": "🚩 CustomIP",
+      "rules": 2,
+      "bytes": 43,
+      "sha256": "b9da9de04074dc65"
+    },
+    "domain/overseas_bybit.mrs": {
+      "group": "🇨🇳 港澳台",
+      "rules": 15,
+      "bytes": 221,
+      "sha256": "bcc44f98b039c68f"
+    },
+    "classical/overseas_bybit.list": {
+      "group": "🇨🇳 港澳台",
+      "rules": 0,
+      "bytes": 21,
+      "sha256": "05197f3d3ea3efae"
+    },
+    "domain/overseas_microsoft.mrs": {
+      "group": "🔘 Option",
+      "rules": 543,
+      "bytes": 5698,
+      "sha256": "c551daefb6c3ffee"
+    },
+    "classical/overseas_microsoft.list": {
+      "group": "🔘 Option",
+      "rules": 6,
+      "bytes": 144,
+      "sha256": "f45172583db93aed"
+    },
+    "domain/overseas_game.mrs": {
+      "group": "🎮 Game",
+      "rules": 460,
+      "bytes": 4957,
+      "sha256": "bc741a541da5f018"
+    },
+    "classical/overseas_game.list": {
+      "group": "🎮 Game",
+      "rules": 4,
+      "bytes": 112,
+      "sha256": "93e95852d6604e08"
+    },
+    "domain/overseas_proxy.mrs": {
+      "group": "✈️ Overseas",
+      "rules": 6459,
+      "bytes": 48510,
+      "sha256": "52a0ae3657684500"
+    },
+    "classical/overseas_proxy.list": {
+      "group": "✈️ Overseas",
+      "rules": 62,
+      "bytes": 1553,
+      "sha256": "62b6311f03d6e600"
+    },
+    "domain/overseas_download.mrs": {
+      "group": "📥 Download",
+      "rules": 1,
+      "bytes": 46,
+      "sha256": "e98f34602834c675"
+    },
+    "classical/overseas_download.list": {
+      "group": "📥 Download",
+      "rules": 14,
+      "bytes": 378,
+      "sha256": "fe48920695dabd06"
+    },
+    "domain/overseas_quic.mrs": {
+      "group": "REJECT(UDP/443)",
+      "rules": 6705,
+      "bytes": 50515,
+      "sha256": "87a0f086227e3a60"
+    },
+    "ip/direct.mrs": {
+      "group": "DIRECT",
+      "rules": 27,
+      "bytes": 271,
+      "sha256": "f1e25df033c21e65"
+    },
+    "ip/reject.mrs": {
+      "group": "REJECT",
+      "rules": 59,
+      "bytes": 275,
+      "sha256": "ed2fcf72dee2697b"
+    },
+    "ip/customip.mrs": {
+      "group": "🚩 CustomIP",
+      "rules": 23,
+      "bytes": 166,
+      "sha256": "1e9db55306e84ae6"
+    },
+    "ip/overseas.mrs": {
+      "group": "✈️ Overseas",
+      "rules": 84,
+      "bytes": 632,
+      "sha256": "d9e7ff73b25192ad"
+    },
+    "ip/hktw.mrs": {
+      "group": "🇨🇳 港澳台",
+      "rules": 0,
+      "bytes": 51,
+      "sha256": "2538cbff982fc353"
+    },
+    "ip/ipmodify.mrs": {
+      "group": "🌎️ IPmodify",
+      "rules": 0,
+      "bytes": 51,
+      "sha256": "2538cbff982fc353"
+    },
+    "ip/option.mrs": {
+      "group": "🔘 Option",
+      "rules": 13,
+      "bytes": 171,
+      "sha256": "333c99021f217368"
+    },
+    "ip/youtube.mrs": {
+      "group": "▶️ YouTube",
+      "rules": 3,
+      "bytes": 77,
+      "sha256": "cae1e3dce31a1e3e"
+    },
+    "ip/game.mrs": {
+      "group": "🎮 Game",
+      "rules": 58,
+      "bytes": 331,
+      "sha256": "a449fbc41d5a566e"
+    },
+    "ip/download.mrs": {
+      "group": "📥 Download",
+      "rules": 0,
+      "bytes": 51,
+      "sha256": "2538cbff982fc353"
+    },
+    "ip/cn.mrs": {
+      "group": "DIRECT(ChinaIp)",
+      "rules": 8220,
+      "bytes": 29728,
+      "sha256": "b7f66d22463fcb9f"
+    }
+  }
+}
