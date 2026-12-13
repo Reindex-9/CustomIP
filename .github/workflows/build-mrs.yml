@@ -1,0 +1,130 @@
+name: Build Mihomo MRS Rules
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Rules/**"
+      - "config/ClashVerge/build_mrs_rules.py"
+      - ".github/workflows/build-mrs.yml"
+  schedule:
+    # 每日 04:15 UTC（北京时间 12:15）自动拉取上游更新并重编 MRS
+    - cron: "15 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-mrs-rules
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout existing mrs-rules branch (cache & diff baseline)
+        id: checkout_prev
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: mrs-rules
+          path: prev-mrs
+          fetch-depth: 1
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download latest official Mihomo binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSET_URL=$(python3 - <<'PY'
+          import json, os, re, urllib.request
+          req = urllib.request.Request(
+              "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "CustomIP-MRS-Builder",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.load(resp)
+          assets = data.get("assets", [])
+          # 优先选择 linux-amd64-compatible（兼容所有 x86_64 CPU），回退标准 linux-amd64
+          patterns = [
+              r"^mihomo-linux-amd64-compatible-v[0-9.]+\.gz$",
+              r"^mihomo-linux-amd64-v[0-9.]+\.gz$",
+          ]
+          for pat in patterns:
+              for a in assets:
+                  if re.match(pat, a.get("name", "")):
+                      print(a["browser_download_url"])
+                      raise SystemExit(0)
+          raise SystemExit("未在 MetaCubeX/mihomo 最新 Release 中找到匹配的 linux-amd64 资源")
+          PY
+          )
+          echo "Downloading: ${ASSET_URL}"
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "${ASSET_URL}" -o mihomo.gz
+          gzip -df mihomo.gz
+          chmod +x mihomo
+          ./mihomo -v
+
+      - name: Build MRS rules and run equivalence regression tests
+        run: |
+          set -euo pipefail
+          CACHE_ARGS=""
+          if [ -d "prev-mrs/_upstream_cache" ]; then
+            CACHE_ARGS="--cache-dir prev-mrs/_upstream_cache"
+          fi
+          python3 repo/config/ClashVerge/build_mrs_rules.py \
+            --repo-root repo \
+            --out-dir dist \
+            ${CACHE_ARGS} \
+            --mihomo ./mihomo
+
+      - name: Publish artifacts to mrs-rules branch (only when rules changed)
+        run: |
+          set -euo pipefail
+          CHANGED=0
+          if [ ! -d "prev-mrs/domain" ] || [ ! -d "prev-mrs/ip" ] || [ ! -d "prev-mrs/classical" ]; then
+            CHANGED=1
+          else
+            if ! diff -rq prev-mrs/domain dist/domain >/dev/null 2>&1 \
+               || ! diff -rq prev-mrs/ip dist/ip >/dev/null 2>&1 \
+               || ! diff -rq prev-mrs/classical dist/classical >/dev/null 2>&1; then
+              CHANGED=1
+            fi
+          fi
+
+          if [ "${CHANGED}" -eq 0 ]; then
+            echo "所有 .mrs 与残余 .list 产物均无变化，跳过本次分支推送。"
+            exit 0
+          fi
+
+          mkdir -p publish
+          cd publish
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan mrs-rules
+
+          cp -r ../dist/* .
+          git add -A
+          SUMMARY=$(python3 -c 'import json; s=json.load(open("manifest.json"))["summary"]; print(f"dom={s[\"compiledDomainRules\"]} ip={s[\"compiledIpCidrs\"]} cls={s[\"residualClassicalRules\"]}")')
+          git commit -m "chore(mrs): rebuild rules (${SUMMARY})"
+
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force "${REMOTE_URL}" HEAD:mrs-rules
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
