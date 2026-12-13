@@ -1,4 +1,5 @@
 import argparse
+import concurrent.futures
 import datetime
 import json
 import math
@@ -7,12 +8,14 @@ import re
 import sqlite3
 import statistics
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 # =================== 版本信息 =================
+# v1.0 2026-12-13  阶段0前置并发粗筛、多静态 IP 独立选择器并行（单 IP 严格并发=1）、分层采样与无偏相对分校准、主线程串行写库
 # v0.5 2026-12-05  订阅名透传 + 交集双层隔离、--only-main 安全拒止、全局单锁、全超时/断连熔断、PUT 容错与本地隐私配置分离
 # v0.4 2026-12-05  支持多客户端配置与自动探测、单机场/专属客户端数据工作区隔离
 # v0.3 2026-12-02  适配 Scripts v3.4.2 与 Worker/KV 私密配置严格 JSON 导出
@@ -40,7 +43,7 @@ CLIENTS = [
     },
 ]
 
-# 允许写入主聚合库 results/ 的订阅名称白名单（配合 Scripts.js v3.5.0 透传的客户端订阅名，不区分大小写）
+# 允许写入主聚合库 results/ 的订阅名称白名单（配合 Scripts.js 透传的客户端订阅名，不区分大小写）
 # 强烈建议在 bench_config.local.json 中填入你的聚合订阅名，如 ["聚合订阅"]；
 # 只要当前订阅名不在白名单内，无论节点名带什么分类前缀或主库是否冷启动，一律强制隔离。
 MAIN_SUBSCRIPTION_NAMES = []
@@ -50,13 +53,19 @@ MAIN_SUBSCRIPTION_NAMES = []
 AUTO_ISOLATE_SINGLE_AIRPORT = True
 
 # ================= 基础测速参数区 =================
-PROBE_GROUP = "🧪 测速前置"
+PROBE_GROUP_PREFIX = "🧪 测速前置|"        # Scripts v4.0.0+ 单 IP 独立前置选择器前缀（支持跨 IP 并行）
+LEGACY_PROBE_GROUP = "🧪 测速前置"         # 兼容 Scripts v3.5.0 及以下共享前置选择器（自动降级串行）
 PROBE_PROXY_PREFIX = "🧪 静态测速探针|"
 PROFILE_MARKER_PREFIX = "🧪 订阅标识|"
 
 TEST_URL = "https://www.gstatic.com/generate_204"
 EXPECTED_STATUS = "204"
-TIMEOUT_MS = 5000                         # 单次测速超时（毫秒）
+TIMEOUT_MS = 5000                         # 单次静态链式测速超时（毫秒）
+
+# 阶段 0 前置并发粗筛参数（仅直测机场节点自身，完全不触碰静态 IP，快速剔除死节点）
+ENABLE_PHASE0_PRESCREEN = True
+PRESCREEN_WORKERS = 24                    # 机场节点直连探测并发数
+PRESCREEN_TIMEOUT_MS = 3500               # 前置节点自身超时阈值（毫秒）
 
 # 测速候选初筛（留空 [] 测全量；可按需在此排除高倍率专线，如 EXCLUDE_KEYWORDS = ["3x", "5x", "IEPL"]）
 INCLUDE_KEYWORDS = []
@@ -70,12 +79,26 @@ AIRPORT_ALIASES = {}
 
 DEFAULT_AIRPORT = "未标注机场"             # 单机场订阅且未传 --airport 时的默认归属名
 
-# 测速节奏、熔断与两阶段复测参数（严格并发=1，降低静态 IP 风控风险）
-SLEEP_BETWEEN_NODES = 0.30                # 每次探测后休眠（秒）
+# 测速节奏、熔断与两阶段复测参数（单个静态 IP 内严格并发=1，降低静态 IP 风控风险）
+SLEEP_BETWEEN_NODES = 0.30                # 同一静态 IP 两次探测间的最小休眠间隔（秒）
 SWITCH_SETTLE_SEC = 0.08                  # 切换隐藏前置后等待（秒）
 TOP_N_VERIFY = 15                         # 第一阶段胜出后进入第二阶段复测的候选数
 VERIFY_ROUNDS = 3                         # 第二阶段交叉复测轮数
 MAX_CONSECUTIVE_CONN_ERRORS = 5           # 连续无法连接外部控制接口达到该次数即熔断中止，不写库
+
+# 分层采样参数（按历史置信度将有限静态 IP 探测预算集中到核心与决策边界，可用 --full 强制全测）
+ENABLE_STRATIFIED_SAMPLING = True
+STRATIFIED_MIN_RUNS = 3                   # 某静态 IP 历史满 3 轮后启用分层采样（冷启动期全量积累基准）
+STRATIFIED_MIN_ALIVE_NODES = 35           # 存活节点数超过该值才启用分层采样
+STRATIFIED_NEW_NODE_RUNS = 3              # 历史不足 3 次的新节点归入核心层每轮必测
+STRATIFIED_CORE_TOP_N = 30                # 单静态 IP 历史榜前 30 名归入核心层每轮必测
+STRATIFIED_PER_AIRPORT_MIN = 3            # 每家机场至少保留前 3 个存活节点在核心层，防小机场饥饿
+STRATIFIED_BOUNDARY_RATIO = 1.15          # 接近达标阈值 1.15 倍以内的边界节点归入核心层
+STRATIFIED_OBS_MIN_AVAIL = 0.30           # 观察层最低历史可用率
+STRATIFIED_OBS_INTERVAL_HOURS = 10.0      # 观察层节点间隔 >= 10 小时（约隔轮）复查
+STRATIFIED_OBS_MAX_PER_RUN = 25           # 单轮最多抽测观察层节点数（按最久未测优先，平滑耗时）
+STRATIFIED_COLD_INTERVAL_HOURS = 48.0     # 冷宫层（长期失败/极端绕路）间隔 >= 48 小时复苏抽测
+STRATIFIED_COLD_MAX_PER_RUN = 10          # 单轮最多抽测冷宫层节点数（按最久未测优先）
 
 # 历史评分算法参数（单 IP 历史分单位近似毫秒，越低越好）
 HALF_LIFE_IP_DAYS = 14.0                  # 单静态 IP 历史半衰期（天）
@@ -100,7 +123,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(SCRIPT_DIR, "results")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# 全局单锁路径：无论主库还是隔离工作区，整机同一时刻只允许一个测速进程运行，严格保障并发=1
+# 全局单锁路径：整机同一时刻只允许一个测速进程运行，防止多进程并发撞击同一静态 IP
 GLOBAL_LOCK_PATH = os.path.join(OUTPUT_DIR, ".bench.lock")
 
 # 本地隐私配置文件查找顺序（results/ 目录默认在 .gitignore 内，避免密钥误提交）
@@ -110,8 +133,8 @@ LOCAL_CONFIG_CANDIDATES = [
 ]
 # ==============================================
 
-# 强制绕过系统代理，防止访问本地 127.0.0.1 控制接口进入 Clash 环路
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+THREAD_LOCAL = threading.local()
+PRINT_LOCK = threading.Lock()
 
 FLAG_RE = re.compile(r"[\U0001F1E6-\U0001F1FF]{2}")
 LEADING_FLAGS_RE = re.compile(r"^(?:[\U0001F1E6-\U0001F1FF]{2}|\s)+")
@@ -131,10 +154,26 @@ NON_AIRPORT_TOKENS = {
 }
 
 
+def get_http_opener():
+    """线程隔离的直连 Opener，强制绕过系统代理防止访问 127.0.0.1 控制接口进入 Clash 环路。"""
+    opener = getattr(THREAD_LOCAL, "opener", None)
+    if opener is None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        THREAD_LOCAL.opener = opener
+    return opener
+
+
+def log_print(*args, **kwargs):
+    """线程安全控制台输出，避免多静态 IP 并行测速时日志行交错。"""
+    with PRINT_LOCK:
+        print(*args, **kwargs, flush=True)
+
+
 def load_local_config():
-    """加载本地隐私配置文件（如存在），覆盖默认客户端密钥、订阅白名单与机场映射。"""
+    """加载本地隐私配置文件（如存在），覆盖默认客户端密钥、订阅白名单、机场映射与可选调优参数。"""
     global CLIENTS, MAIN_SUBSCRIPTION_NAMES, AUTO_ISOLATE_SINGLE_AIRPORT
     global KNOWN_AIRPORTS, AIRPORT_ALIASES, INCLUDE_KEYWORDS, EXCLUDE_KEYWORDS
+    global ENABLE_PHASE0_PRESCREEN, PRESCREEN_WORKERS, ENABLE_STRATIFIED_SAMPLING
 
     for cfg_path in LOCAL_CONFIG_CANDIDATES:
         if not os.path.isfile(cfg_path):
@@ -162,6 +201,12 @@ def load_local_config():
             INCLUDE_KEYWORDS = [str(x) for x in data["INCLUDE_KEYWORDS"] if str(x)]
         if isinstance(data.get("EXCLUDE_KEYWORDS"), list):
             EXCLUDE_KEYWORDS = [str(x) for x in data["EXCLUDE_KEYWORDS"] if str(x)]
+        if isinstance(data.get("ENABLE_PHASE0_PRESCREEN"), bool):
+            ENABLE_PHASE0_PRESCREEN = data["ENABLE_PHASE0_PRESCREEN"]
+        if isinstance(data.get("PRESCREEN_WORKERS"), int) and data["PRESCREEN_WORKERS"] > 0:
+            PRESCREEN_WORKERS = data["PRESCREEN_WORKERS"]
+        if isinstance(data.get("ENABLE_STRATIFIED_SAMPLING"), bool):
+            ENABLE_STRATIFIED_SAMPLING = data["ENABLE_STRATIFIED_SAMPLING"]
         return cfg_path
     return None
 
@@ -322,7 +367,7 @@ def api_request(client, method, path, body=None, timeout=10):
         headers["Content-Type"] = "application/json"
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with OPENER.open(req, timeout=timeout) as resp:
+    with get_http_opener().open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8")
         return resp.status, json.loads(raw) if raw else None
 
@@ -336,7 +381,10 @@ def find_configured_client(name):
 
 
 def probe_client(client, timeout=2.0):
-    """探测单个客户端是否在线、鉴权通过且已加载 Scripts.js 测速探针与订阅标识。"""
+    """
+    探测单个客户端是否在线、鉴权通过且已加载 Scripts.js 测速探针与订阅标识。
+    同时兼容 Scripts v4.0.0（单 IP 独立前置选择器）与旧版（共享 🧪 测速前置）。
+    """
     try:
         _, all_proxies_resp = api_request(client, "GET", "/proxies", timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -347,7 +395,7 @@ def probe_client(client, timeout=2.0):
         return False, [], [], None, "未运行或外部控制端口不可达"
 
     proxies_dict = (all_proxies_resp or {}).get("proxies", {})
-    probes = []
+    raw_probes = []
     subscription_name = None
 
     for pname in proxies_dict.keys():
@@ -366,20 +414,40 @@ def probe_client(client, timeout=2.0):
         else:
             display_name = rest
             static_ip = rest
-        probes.append({
+        raw_probes.append({
             "name": display_name,
             "static_ip": static_ip,
             "proxy_name": pname,
         })
 
-    if not probes:
+    if not raw_probes:
         return False, [], [], subscription_name, f"已连接，但未找到前缀为「{PROBE_PROXY_PREFIX}」的探针（请确认已启用 Scripts.js 且填好静态 IP）"
 
-    probe_group_info = proxies_dict.get(PROBE_GROUP)
-    if not probe_group_info or not isinstance(probe_group_info.get("all"), list):
-        return False, [], [], subscription_name, f"已连接，但未找到隐藏策略组「{PROBE_GROUP}」"
+    legacy_group_info = proxies_dict.get(LEGACY_PROBE_GROUP)
+    has_legacy_group = bool(legacy_group_info and isinstance(legacy_group_info.get("all"), list))
 
-    return True, probes, probe_group_info.get("all", []), subscription_name, None
+    probes = []
+    all_nodes = None
+    for p in raw_probes:
+        dedicated_name = f"{PROBE_GROUP_PREFIX}{p['static_ip']}"
+        dedicated_info = proxies_dict.get(dedicated_name)
+        if dedicated_info and isinstance(dedicated_info.get("all"), list):
+            p["probe_group"] = dedicated_name
+            p["isolated"] = True
+            if all_nodes is None:
+                all_nodes = dedicated_info.get("all", [])
+            probes.append(p)
+        elif has_legacy_group:
+            p["probe_group"] = LEGACY_PROBE_GROUP
+            p["isolated"] = False
+            if all_nodes is None:
+                all_nodes = legacy_group_info.get("all", [])
+            probes.append(p)
+
+    if not probes or all_nodes is None:
+        return False, [], [], subscription_name, f"已连接，但未找到匹配的隐藏前置选择器（{PROBE_GROUP_PREFIX}<key> 或 {LEGACY_PROBE_GROUP}）"
+
+    return True, probes, all_nodes, subscription_name, None
 
 
 def resolve_active_client(args, allow_interactive=True):
@@ -637,12 +705,13 @@ def choose_probes_for_benchmark(probes, target_arg, run_all):
 
     print("检测到多个静态 IP 探针：")
     for idx, p in enumerate(probes, 1):
-        print(f"  {idx}. {p['name']} ({p['static_ip']})")
-    print("  回车 / a. 全部顺序测速")
+        mode_tag = "独立前置/支持并行" if p.get("isolated") else "共享前置/串行"
+        print(f"  {idx}. {p['name']} ({p['static_ip']}) [{mode_tag}]")
+    print("  回车 / a. 全部测速")
     print("  0 / q / Ctrl+C. 取消")
 
     if not sys.stdin.isatty():
-        print("\n非交互环境请通过 --target <名称或IP> 指定单个目标，或传 --all 顺序全测。")
+        print("\n非交互环境请通过 --target <名称或IP> 指定单个目标，或传 --all 全测。")
         sys.exit(1)
 
     try:
@@ -662,14 +731,80 @@ def choose_probes_for_benchmark(probes, target_arg, run_all):
     sys.exit(1)
 
 
-def test_one_node(client, probe_proxy_name, node_name):
+def prescreen_one_frontend_node(client, node_name):
+    """直测单个机场前置节点自身连通性（完全不经过静态 IP）。"""
+    node_enc = urllib.parse.quote(node_name, safe="")
+    params = urllib.parse.urlencode({
+        "url": TEST_URL,
+        "timeout": PRESCREEN_TIMEOUT_MS,
+        "expected": EXPECTED_STATUS,
+    })
+    try:
+        _, result = api_request(
+            client,
+            "GET",
+            f"/proxies/{node_enc}/delay?{params}",
+            timeout=(PRESCREEN_TIMEOUT_MS / 1000.0) + 2.5,
+        )
+        delay = result.get("delay") if isinstance(result, dict) else None
+        return (float(delay) if isinstance(delay, (int, float)) and delay > 0 else None), False
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise
+        return None, False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, True
+
+
+def run_phase0_prescreen(client, candidates):
     """
-    将隐藏前置组切换至目标机场节点，再探测「机场节点 -> 静态 IP -> TEST_URL」端到端延迟。
+    阶段 0 并发粗筛：不触碰任何静态 IP，并发剔除已宕机机场前置节点，消除链式测速的 5s 级无效超时等待。
+    返回 (alive_delays_dict, dead_nodes_list, melted_down_bool)。
+    """
+    t0 = time.monotonic()
+    workers = max(1, min(PRESCREEN_WORKERS, len(candidates)))
+    log_print(f"\n=== 阶段 0：机场前置节点并发粗筛（{len(candidates)} 节点，并发={workers}，零静态 IP 触碰）===")
+
+    alive_delays = {}
+    dead_nodes = []
+    conn_errors = 0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(prescreen_one_frontend_node, client, node): node
+            for node in candidates
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            node = future_map[fut]
+            delay, conn_err = fut.result()
+            if delay is not None:
+                alive_delays[node] = delay
+            else:
+                dead_nodes.append(node)
+                if conn_err:
+                    conn_errors += 1
+
+    elapsed = time.monotonic() - t0
+    if not alive_delays:
+        reason = "控制端连接异常" if conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS else "全部前置节点直连超时，疑似本地断网"
+        log_print(f"[熔断保护] 阶段 0 存活前置节点为 0（{reason}，耗时 {elapsed:.1f}s），已中止本轮测速且不写入数据库。")
+        return {}, dead_nodes, True
+
+    log_print(
+        f"阶段 0 完成（耗时 {elapsed:.1f}s）：存活 {len(alive_delays)} 个，"
+        f"提前淘汰死节点 {len(dead_nodes)} 个（不再撞击静态 IP）。"
+    )
+    return alive_delays, dead_nodes, False
+
+
+def test_one_node(client, probe_group_name, probe_proxy_name, node_name):
+    """
+    将指定隐藏前置组切换至目标机场节点，再探测「机场节点 -> 静态 IP -> TEST_URL」端到端延迟。
     返回 (delay_ms_or_none, is_controller_conn_error)：
       - PUT 阶段 400/404 视为订阅刷新导致节点失效，跳过不崩；
       - PUT 阶段网络不可达视为控制端断连，上报给外层触发连续断连熔断。
     """
-    group_enc = urllib.parse.quote(PROBE_GROUP, safe="")
+    group_enc = urllib.parse.quote(probe_group_name, safe="")
     probe_enc = urllib.parse.quote(probe_proxy_name, safe="")
 
     try:
@@ -719,23 +854,42 @@ def calc_single_run_eff_score(ok_delays, total_count, phase):
     return avg_ms, min_ms, max_ms, jitter_ms, eff_score
 
 
-def compute_relative_scores(records):
-    """计算同批次相对分（0-100，60% 排名分 + 40% 相对中位速度优势），消除不同静态 IP 的物理基准延迟差异。"""
-    valid_scores = [r["eff_score"] for r in records if r["ok_count"] > 0]
+def compute_relative_scores(records, virtual_baseline=None):
+    """
+    计算同批次相对分（0-100，60% 排名分 + 40% 相对中位速度优势），消除不同静态 IP 的物理基准延迟差异。
+    virtual_baseline 为分层采样中未实测的存活节点近期历史分，仅作中位数与百分位参照（不写入数据库），
+    确保局部采样时核心层节点的跨 IP 通用分仍与全量测速保持数学无偏。
+    """
+    baseline = virtual_baseline or []
+    combined = [
+        {"is_real": True, "idx": i, "ok": r["ok_count"] > 0, "eff": r["eff_score"]}
+        for i, r in enumerate(records)
+    ]
+    for v in baseline:
+        combined.append({
+            "is_real": False,
+            "idx": -1,
+            "ok": bool(v["ok"]),
+            "eff": float(v["eff_score"]),
+        })
+
+    valid_scores = [item["eff"] for item in combined if item["ok"]]
     batch_median = statistics.median(valid_scores) if valid_scores else None
 
-    sorted_indices = sorted(
-        range(len(records)),
-        key=lambda i: (0 if records[i]["ok_count"] > 0 else 1, records[i]["eff_score"]),
+    sorted_combined = sorted(
+        combined,
+        key=lambda item: (0 if item["ok"] else 1, item["eff"]),
     )
-    rank_map = {idx: rank for rank, idx in enumerate(sorted_indices)}
-    total_n = max(len(records), 1)
+    total_n = max(len(sorted_combined), 1)
 
-    for idx, rec in enumerate(records):
+    for rank, item in enumerate(sorted_combined):
+        if not item["is_real"]:
+            continue
+        rec = records[item["idx"]]
         if rec["ok_count"] == 0 or batch_median is None:
             rec["rel_score"] = 0.0
             continue
-        rank_pct = ((total_n - rank_map[idx]) / float(total_n)) * 100.0
+        rank_pct = ((total_n - rank) / float(total_n)) * 100.0
         speed_adv = 50.0 + ((batch_median - rec["eff_score"]) / max(batch_median, 1.0)) * 100.0
         speed_adv = max(0.0, min(100.0, speed_adv))
         avail_ratio = rec["ok_count"] / float(rec["total_count"])
@@ -787,6 +941,11 @@ def save_run_to_db(conn, now_ts, now_iso, static_ip, is_peak, records, batch_med
     return run_id
 
 
+def get_ip_run_count(conn, static_ip):
+    row = conn.execute("SELECT COUNT(*) FROM runs WHERE static_ip = ?", (static_ip,)).fetchone()
+    return int(row[0]) if row else 0
+
+
 def get_last_tested_iso(conn, static_ip):
     row = conn.execute(
         "SELECT tested_at_iso FROM runs WHERE static_ip = ? ORDER BY tested_at DESC LIMIT 1",
@@ -833,6 +992,7 @@ def query_ip_history_ranking(conn, static_ip, live_key_to_node, now_ts):
             "runs": 0,
             "last_avg": None,
             "last_eff": eff_score,
+            "last_tested_at": 0,
         })
         entry["node_name"] = display_name
         entry["airport"] = canon_ap
@@ -845,6 +1005,8 @@ def query_ip_history_ranking(conn, static_ip, live_key_to_node, now_ts):
         entry["runs"] += 1
         entry["last_avg"] = avg_ms
         entry["last_eff"] = eff_score
+        if tested_at > entry["last_tested_at"]:
+            entry["last_tested_at"] = tested_at
 
     if not grouped:
         return []
@@ -870,6 +1032,7 @@ def query_ip_history_ranking(conn, static_ip, live_key_to_node, now_ts):
             "runs": e["runs"],
             "is_new": e["runs"] <= 2,
             "last_avg": e["last_avg"],
+            "last_tested_at": e["last_tested_at"],
         })
 
     ranking.sort(key=lambda x: (0 if x["avail"] >= MIN_HISTORY_AVAIL else (1 if x["avail"] > 0 else 2), x["history_score"], -x["avail"]))
@@ -956,6 +1119,160 @@ def query_global_history_ranking(conn, live_key_to_node, now_ts):
 
     airport_summary.sort(key=lambda x: (-x["top5_score"], -x["avg_avail"]))
     return node_ranking, airport_summary
+
+
+def plan_stratified_candidates(
+    alive_nodes,
+    dead_prescreen_nodes,
+    alive_delays,
+    airport_map,
+    ip_ranking,
+    ip_run_count,
+    now_ts,
+    force_full=False,
+):
+    """
+    基于当前静态 IP 的历史置信度构造三层采样计划（在主线程完成，工作线程零 SQLite 接触）：
+      - 核心/探索层（每轮必测）：新节点(<3次)、历史 Top 30、达标边界附近、每机场前 3 个存活节点
+      - 观察层（隔轮抽测）：中段节点，距上次实测 >= 10 小时按最久未测优先抽测
+      - 冷宫层（周期复苏）：长期低可用/高延迟节点，距上次实测 >= 48 小时按最久未测优先抽测
+    被跳过的节点不写入假样本，仅将其近期历史分作为虚拟基线参与相对分计算。
+    """
+    use_stratified = (
+        (not force_full)
+        and ENABLE_STRATIFIED_SAMPLING
+        and ip_run_count >= STRATIFIED_MIN_RUNS
+        and len(alive_nodes) > STRATIFIED_MIN_ALIVE_NODES
+    )
+
+    if not use_stratified:
+        ordered = sorted(alive_nodes, key=lambda n: alive_delays.get(n, 99999.0))
+        return {
+            "stratified": False,
+            "test_nodes": ordered,
+            "dead_prescreen_nodes": list(dead_prescreen_nodes),
+            "virtual_baseline": [],
+            "counts": {
+                "core": len(ordered),
+                "obs": 0,
+                "cold": 0,
+                "skipped": 0,
+                "dead_p0": len(dead_prescreen_nodes),
+            },
+        }
+
+    rank_by_key = {item["node_key"]: (idx, item) for idx, item in enumerate(ip_ranking)}
+
+    avail_ok = [r for r in ip_ranking if r["avail"] >= MIN_HISTORY_AVAIL]
+    boundary_limit = None
+    if avail_ok:
+        best_score = min(r["history_score"] for r in avail_ok)
+        qual_thr = min(
+            QUALIFY_MAX_SCORE_MS,
+            max(best_score * QUALIFY_SCORE_RATIO, best_score + QUALIFY_SCORE_ADD_MS),
+        )
+        boundary_limit = qual_thr * STRATIFIED_BOUNDARY_RATIO
+
+    # 为每家机场保底锁定前 STRATIFIED_PER_AIRPORT_MIN 个存活节点，防小机场被挤压
+    per_airport_protected = set()
+    alive_by_ap = {}
+    for n in alive_nodes:
+        ap = airport_map[n]
+        nk = make_node_key(n, ap, ap)
+        hist_item = rank_by_key[nk][1] if nk in rank_by_key else None
+        sort_key = (
+            hist_item["history_score"] if hist_item else alive_delays.get(n, 99999.0),
+            alive_delays.get(n, 99999.0),
+        )
+        alive_by_ap.setdefault(ap, []).append((sort_key, nk))
+    for items in alive_by_ap.values():
+        items.sort(key=lambda x: x[0])
+        for _, nk in items[:STRATIFIED_PER_AIRPORT_MIN]:
+            per_airport_protected.add(nk)
+
+    core_nodes = []
+    obs_candidates = []    # (last_tested_at, node, hist_item)
+    cold_candidates = []   # (last_tested_at, node, hist_item)
+    skipped_items = []     # hist_item
+
+    for node in alive_nodes:
+        ap = airport_map[node]
+        nk = make_node_key(node, ap, ap)
+        ranked = rank_by_key.get(nk)
+
+        if ranked is None:
+            core_nodes.append(node)
+            continue
+
+        rank_idx, item = ranked
+        in_core = (
+            item["runs"] < STRATIFIED_NEW_NODE_RUNS
+            or rank_idx < STRATIFIED_CORE_TOP_N
+            or nk in per_airport_protected
+            or (
+                boundary_limit is not None
+                and item["avail"] >= MIN_HISTORY_AVAIL * 0.85
+                and item["history_score"] <= boundary_limit
+            )
+        )
+        if in_core:
+            core_nodes.append(node)
+            continue
+
+        age_hours = max(0.0, (now_ts - item["last_tested_at"]) / 3600.0)
+        is_obs = (
+            item["avail"] >= STRATIFIED_OBS_MIN_AVAIL
+            and item["history_score"] <= QUALIFY_MAX_SCORE_MS * 1.25
+        )
+        if is_obs:
+            if age_hours >= STRATIFIED_OBS_INTERVAL_HOURS:
+                obs_candidates.append((item["last_tested_at"], node, item))
+            else:
+                skipped_items.append(item)
+        else:
+            if age_hours >= STRATIFIED_COLD_INTERVAL_HOURS:
+                cold_candidates.append((item["last_tested_at"], node, item))
+            else:
+                skipped_items.append(item)
+
+    obs_candidates.sort(key=lambda x: x[0])
+    cold_candidates.sort(key=lambda x: x[0])
+
+    obs_picked = obs_candidates[:STRATIFIED_OBS_MAX_PER_RUN]
+    cold_picked = cold_candidates[:STRATIFIED_COLD_MAX_PER_RUN]
+    for _, _, item in obs_candidates[STRATIFIED_OBS_MAX_PER_RUN:]:
+        skipped_items.append(item)
+    for _, _, item in cold_candidates[STRATIFIED_COLD_MAX_PER_RUN:]:
+        skipped_items.append(item)
+
+    core_nodes.sort(key=lambda n: alive_delays.get(n, 99999.0))
+    obs_nodes = [n for _, n, _ in obs_picked]
+    cold_nodes = [n for _, n, _ in cold_picked]
+    test_nodes = core_nodes + obs_nodes + cold_nodes
+
+    # 极端兜底：确保待测集永不为空
+    if not test_nodes and alive_nodes:
+        test_nodes = sorted(alive_nodes, key=lambda n: alive_delays.get(n, 99999.0))
+        skipped_items = []
+
+    virtual_baseline = [
+        {"ok": item["avail"] > 0, "eff_score": item["weighted_eff"]}
+        for item in skipped_items
+    ]
+
+    return {
+        "stratified": True,
+        "test_nodes": test_nodes,
+        "dead_prescreen_nodes": list(dead_prescreen_nodes),
+        "virtual_baseline": virtual_baseline,
+        "counts": {
+            "core": len(core_nodes),
+            "obs": len(obs_nodes),
+            "cold": len(cold_nodes),
+            "skipped": len(skipped_items),
+            "dead_p0": len(dead_prescreen_nodes),
+        },
+    }
 
 
 def select_recommended_nodes(ip_ranking):
@@ -1054,7 +1371,8 @@ def handle_list_targets(conn, workspace, args):
             print(f"  - {client['name']} ({client['controller']}) | 在线 | {prof_tag}{sub_tag} | 探针 {len(probes)} 个 / 节点 {len(all_nodes)} 个")
             for idx, p in enumerate(probes, 1):
                 last_iso = get_last_tested_iso(conn, p["static_ip"]) or "当前工作区无记录"
-                print(f"      {idx}. {p['name']} | 存储键: {p['static_ip']} | 最近测速: {last_iso}")
+                iso_tag = "独立前置" if p.get("isolated") else "共享前置(旧版Scripts)"
+                print(f"      {idx}. {p['name']} | 存储键: {p['static_ip']} | {iso_tag} | 最近测速: {last_iso}")
         else:
             print(f"  - {client['name']} ({client['controller']}) | 离线/不可用 | {prof_tag} | {err}")
 
@@ -1346,46 +1664,72 @@ def print_global_report(global_ranking, airport_summary):
             )
 
 
-def run_benchmark_for_probe(client, conn, db_path, probe, candidates, airport_map, now_dt, now_ts, now_iso):
-    """对单个静态 IP 执行两阶段串行测速（全量初筛 + Top N 交叉复测）；异常或全超时自动熔断不写库。"""
-    static_ip = probe["static_ip"]
-    probe_proxy_name = probe["proxy_name"]
-    detected_airports = sorted({airport_map[n] for n in candidates})
-    peak = is_peak_hour(now_dt)
+def run_benchmark_for_probe(client, probe, plan, airport_map, log_prefix=""):
+    """
+    对单个静态 IP 执行两阶段串行测速（严格保持单 IP 并发=1 且间隔 >= SLEEP_BETWEEN_NODES）。
+    本函数不直接操作 SQLite，仅返回测速结果载荷供主线程统一落库；异常或全超时自动熔断返回 None。
+    """
+    t0 = time.monotonic()
+    run_dt = datetime.datetime.now()
+    run_ts = int(run_dt.timestamp())
+    run_iso = run_dt.strftime("%Y-%m-%d %H:%M:%S")
+    peak = is_peak_hour(run_dt)
 
-    print("\n" + "#" * 74)
-    print(f"开始测速：{probe['name']} ({static_ip}) | 时段：{'晚高峰 (1.4x)' if peak else '常规 (1.0x)'}")
-    print(f"识别到机场 ({len(detected_airports)})：{', '.join(detected_airports)}")
-    print(f"候选节点：{len(candidates)} 个，预计第一阶段耗时约 {int(len(candidates) * (SLEEP_BETWEEN_NODES + 0.5))} 秒")
-    print("#" * 74)
-    print("\n=== 第一阶段：并发=1 全量初筛 ===")
+    static_ip = probe["static_ip"]
+    probe_group_name = probe["probe_group"]
+    probe_proxy_name = probe["proxy_name"]
+    test_nodes = plan["test_nodes"]
+    dead_prescreen_nodes = plan["dead_prescreen_nodes"]
+    counts = plan["counts"]
+
+    all_plan_nodes = test_nodes + dead_prescreen_nodes
+    detected_airports = sorted({airport_map[n] for n in all_plan_nodes})
+
+    if plan["stratified"]:
+        plan_desc = (
+            f"分层采样：实测 {len(test_nodes)} 个"
+            f"（核心 {counts['core']} / 观察 {counts['obs']} / 冷宫 {counts['cold']}），"
+            f"跳过 {counts['skipped']} 个，阶段 0 淘汰 {counts['dead_p0']} 个"
+        )
+    else:
+        plan_desc = f"全量测速：实测 {len(test_nodes)} 个，阶段 0 淘汰 {counts['dead_p0']} 个"
+
+    log_print(
+        f"\n{log_prefix}" + "#" * 66 + "\n"
+        f"{log_prefix}开始测速：{probe['name']} ({static_ip}) | 时段：{'晚高峰 (1.4x)' if peak else '常规 (1.0x)'}\n"
+        f"{log_prefix}识别到机场 ({len(detected_airports)})：{', '.join(detected_airports)}\n"
+        f"{log_prefix}{plan_desc}\n"
+        f"{log_prefix}前置选择器：{probe_group_name}（单 IP 严格并发=1，间隔 {SLEEP_BETWEEN_NODES:.2f}s）\n"
+        f"{log_prefix}" + "#" * 66
+    )
+    log_print(f"{log_prefix}=== 第一阶段：并发=1 初筛（{len(test_nodes)} 节点）===")
 
     phase1_results = {}
     consecutive_conn_errors = 0
 
-    for idx, node in enumerate(candidates, 1):
-        delay, conn_err = test_one_node(client, probe_proxy_name, node)
+    for idx, node in enumerate(test_nodes, 1):
+        delay, conn_err = test_one_node(client, probe_group_name, probe_proxy_name, node)
         if conn_err:
             consecutive_conn_errors += 1
-            print(f"[{idx:>3}/{len(candidates)}] 控制端断连 | [{airport_map[node]}] {node}")
+            log_print(f"{log_prefix}[{idx:>3}/{len(test_nodes)}] 控制端断连 | [{airport_map[node]}] {node}")
             if consecutive_conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS:
-                print(
-                    f"\n[熔断保护] 连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
-                    "疑似客户端退出或内核重启，已中止本轮测速且不写入数据库。"
+                log_print(
+                    f"\n{log_prefix}[熔断保护] 连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
+                    "疑似客户端退出或内核重启，已中止本目标测速且不写入数据库。"
                 )
                 return None
         else:
             consecutive_conn_errors = 0
             status_str = f"{delay:.0f} ms" if delay is not None else "超时/失败"
-            print(f"[{idx:>3}/{len(candidates)}] {status_str:<10} | [{airport_map[node]}] {node}")
+            log_print(f"{log_prefix}[{idx:>3}/{len(test_nodes)}] {status_str:<10} | [{airport_map[node]}] {node}")
 
         phase1_results[node] = delay
         time.sleep(SLEEP_BETWEEN_NODES)
 
     phase1_ok = [(n, d) for n, d in phase1_results.items() if d is not None]
     if not phase1_ok:
-        print(
-            f"\n[熔断保护] 本轮全部 {len(candidates)} 个候选节点均超时/失败，"
+        log_print(
+            f"\n{log_prefix}[熔断保护] 本轮实测的 {len(test_nodes)} 个候选节点全部超时/失败，"
             "疑似本地断网、客户端异常或该静态 IP 临时维护，已跳过写入历史数据库以防拉低历史评分。"
         )
         return None
@@ -1395,29 +1739,29 @@ def run_benchmark_for_probe(client, conn, db_path, probe, candidates, airport_ma
 
     phase2_samples = {n: [] for n in shortlist}
     if shortlist and VERIFY_ROUNDS > 0:
-        print(f"\n=== 第二阶段：Top {len(shortlist)} 节点 {VERIFY_ROUNDS} 轮交叉复测 ===")
+        log_print(f"\n{log_prefix}=== 第二阶段：Top {len(shortlist)} 节点 {VERIFY_ROUNDS} 轮交叉复测 ===")
         for r in range(1, VERIFY_ROUNDS + 1):
-            print(f"--- 第 {r}/{VERIFY_ROUNDS} 轮 ---")
+            log_print(f"{log_prefix}--- 第 {r}/{VERIFY_ROUNDS} 轮 ---")
             for node in shortlist:
-                delay, conn_err = test_one_node(client, probe_proxy_name, node)
+                delay, conn_err = test_one_node(client, probe_group_name, probe_proxy_name, node)
                 if conn_err:
                     consecutive_conn_errors += 1
-                    print(f"  控制端断连 | [{airport_map[node]}] {node}")
+                    log_print(f"{log_prefix}  控制端断连 | [{airport_map[node]}] {node}")
                     if consecutive_conn_errors >= MAX_CONSECUTIVE_CONN_ERRORS:
-                        print(
-                            f"\n[熔断保护] 复测阶段连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
-                            "已中止本轮测速且不写入数据库。"
+                        log_print(
+                            f"\n{log_prefix}[熔断保护] 复测阶段连续 {consecutive_conn_errors} 次无法连接客户端外部控制接口，"
+                            "已中止本目标测速且不写入数据库。"
                         )
                         return None
                 else:
                     consecutive_conn_errors = 0
-                    print(f"  {f'{delay:.0f} ms' if delay is not None else '失败':<8} | [{airport_map[node]}] {node}")
+                    log_print(f"{log_prefix}  {f'{delay:.0f} ms' if delay is not None else '失败':<8} | [{airport_map[node]}] {node}")
 
                 phase2_samples[node].append(delay)
                 time.sleep(SLEEP_BETWEEN_NODES)
 
     records = []
-    for node in candidates:
+    for node in test_nodes:
         if node in phase2_samples and VERIFY_ROUNDS > 0:
             raw_list = phase2_samples[node]
             ok_delays = [d for d in raw_list if d is not None]
@@ -1446,16 +1790,42 @@ def run_benchmark_for_probe(client, conn, db_path, probe, candidates, airport_ma
             "rel_score": 0.0,
         })
 
+    # 阶段 0 已确认宕机的机场节点记为 phase=0 失败样本，保证死节点可用率正常衰减而不触碰静态 IP
+    for node in dead_prescreen_nodes:
+        ap = airport_map[node]
+        records.append({
+            "airport": ap,
+            "node_name": node,
+            "node_key": make_node_key(node, ap, ap),
+            "ok_count": 0,
+            "total_count": 1,
+            "avg_ms": None,
+            "min_ms": None,
+            "max_ms": None,
+            "jitter_ms": None,
+            "eff_score": ALL_FAIL_SCORE_MS,
+            "phase": 0,
+            "rel_score": 0.0,
+        })
+
     if not any(r["ok_count"] > 0 for r in records):
-        print(
-            "\n[熔断保护] 复测后全批次有效样本为 0，疑似网络中断，已跳过写入历史数据库。"
+        log_print(
+            f"\n{log_prefix}[熔断保护] 复测后全批次有效样本为 0，疑似网络中断，已跳过写入历史数据库。"
         )
         return None
 
-    batch_median = compute_relative_scores(records)
-    run_id = save_run_to_db(conn, now_ts, now_iso, static_ip, peak, records, batch_median)
-    print(f"\n已写入历史数据库（批次 #{run_id}，路径：{db_path}）")
-    return records
+    batch_median = compute_relative_scores(records, virtual_baseline=plan["virtual_baseline"])
+    elapsed = time.monotonic() - t0
+    log_print(f"{log_prefix}测速完成（耗时 {elapsed:.1f}s，有效节点 {sum(1 for r in records if r['ok_count'] > 0)} 个）")
+
+    return {
+        "run_ts": run_ts,
+        "run_iso": run_iso,
+        "peak": peak,
+        "records": records,
+        "batch_median": batch_median,
+        "elapsed": elapsed,
+    }
 
 
 def acquire_global_lock():
@@ -1577,7 +1947,10 @@ def main():
     parser.add_argument("--only-main", action="store_true", help="仅允许在主聚合订阅下执行测速，否则安全跳过（适合定时任务）")
     parser.add_argument("--target", default=None, help="指定目标静态 IP（填 Merge.yaml 中的 name 或 IP:端口）")
     parser.add_argument("--ip", default=None, help="--target 的别名（兼容旧用法）")
-    parser.add_argument("--all", action="store_true", help="对当前全部静态 IP 探针串行轮测（或在 --report-only 下查看全部）")
+    parser.add_argument("--all", action="store_true", help="对当前全部静态 IP 探针测速（独立前置时并行，旧版自动串行）")
+    parser.add_argument("--full", action="store_true", help="关闭分层采样，对全部存活候选节点执行全量链式测速")
+    parser.add_argument("--no-prescreen", action="store_true", help="跳过阶段 0 机场前置并发粗筛，直接进入静态链式探测")
+    parser.add_argument("--serial", action="store_true", help="强制多静态 IP 顺序串行测速（禁用跨 IP 并行）")
     parser.add_argument("--airport", default=None, help="强制指定本次订阅归属的机场名（适合单机场订阅；未传 --profile 时自动隔离）")
     parser.add_argument("--report-only", action="store_true", help="仅查看历史榜单并重新导出推荐文件，不执行新测速")
     parser.add_argument("--list-targets", action="store_true", help="列出全部客户端状态、生效探针与历史工作区")
@@ -1618,6 +1991,7 @@ def main():
     now_dt = datetime.datetime.now()
     now_ts = int(now_dt.timestamp())
     now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    total_start = time.monotonic()
 
     conn = None
     lock_fp = None
@@ -1733,7 +2107,7 @@ def main():
         # 3. 正常测速流程：先获取全局唯一互斥锁，再探测客户端与订阅归属
         lock_fp = acquire_global_lock()
         if lock_fp is None:
-            print("检测到已有测速任务正在运行，本次已自动退出（严格保障整机并发=1，避免互相切换前置节点）。")
+            print("检测到已有测速任务正在运行，本次已自动退出（防多进程互相切换前置节点或撞击静态 IP）。")
             return
 
         try:
@@ -1794,18 +2168,95 @@ def main():
             for n in all_nodes
         }
 
+        # 4. 阶段 0：机场前置节点并发粗筛（不触碰静态 IP）
+        if ENABLE_PHASE0_PRESCREEN and not args.no_prescreen:
+            alive_delays, dead_prescreen_nodes, melted = run_phase0_prescreen(active_client, candidates)
+            if melted:
+                return
+            alive_nodes = [n for n in candidates if n in alive_delays]
+        else:
+            alive_delays = {}
+            dead_prescreen_nodes = []
+            alive_nodes = list(candidates)
+
+        # 5. 在主线程预生成每个静态 IP 的分层采样计划（避免工作线程并发读取 SQLite）
+        plans_by_ip = {}
+        for probe in selected_probes:
+            sip = probe["static_ip"]
+            ip_ranking = query_ip_history_ranking(conn, sip, live_key_to_node, now_ts)
+            ip_run_count = get_ip_run_count(conn, sip)
+            plans_by_ip[sip] = plan_stratified_candidates(
+                alive_nodes=alive_nodes,
+                dead_prescreen_nodes=dead_prescreen_nodes,
+                alive_delays=alive_delays,
+                airport_map=airport_map,
+                ip_ranking=ip_ranking,
+                ip_run_count=ip_run_count,
+                now_ts=now_ts,
+                force_full=args.full,
+            )
+
+        # 6. 调度多静态 IP 测速：所有目标拥有独立前置选择器且未指定 --serial 时跨 IP 并行
+        unique_groups = {p["probe_group"] for p in selected_probes}
+        can_parallel = (
+            (not args.serial)
+            and len(selected_probes) > 1
+            and len(unique_groups) == len(selected_probes)
+        )
+
+        probe_payloads = {}
+        if can_parallel:
+            print(
+                f"\n已启用跨静态 IP 并行调度（{len(selected_probes)} 路独立前置并行，"
+                f"单静态 IP 内仍严格并发=1、间隔 {SLEEP_BETWEEN_NODES:.2f}s）"
+            )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected_probes)) as pool:
+                future_map = {
+                    pool.submit(
+                        run_benchmark_for_probe,
+                        active_client,
+                        probe,
+                        plans_by_ip[probe["static_ip"]],
+                        airport_map,
+                        f"[{probe['name']}] ",
+                    ): probe
+                    for probe in selected_probes
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    probe = future_map[fut]
+                    probe_payloads[probe["static_ip"]] = fut.result()
+        else:
+            if len(selected_probes) > 1 and not args.serial:
+                print("\n提示：检测到旧版共享前置选择器（🧪 测速前置），已自动降级为多静态 IP 顺序串行。")
+            for probe in selected_probes:
+                probe_payloads[probe["static_ip"]] = run_benchmark_for_probe(
+                    active_client,
+                    probe,
+                    plans_by_ip[probe["static_ip"]],
+                    airport_map,
+                    "",
+                )
+
+        # 7. 主线程串行提交全部 SQLite 写入，杜绝数据库写锁竞争
         tested_records_by_ip = {}
         completed_ips = set()
         for probe in selected_probes:
-            run_dt = datetime.datetime.now()
-            run_ts = int(run_dt.timestamp())
-            run_iso = run_dt.strftime("%Y-%m-%d %H:%M:%S")
-            records = run_benchmark_for_probe(
-                active_client, conn, workspace["db"], probe, candidates, airport_map, run_dt, run_ts, run_iso
+            sip = probe["static_ip"]
+            payload = probe_payloads.get(sip)
+            if payload is None:
+                continue
+            run_id = save_run_to_db(
+                conn,
+                payload["run_ts"],
+                payload["run_iso"],
+                sip,
+                payload["peak"],
+                payload["records"],
+                payload["batch_median"],
             )
-            if records is not None:
-                tested_records_by_ip[probe["static_ip"]] = records
-                completed_ips.add(probe["static_ip"])
+            print(f"\n[{probe['name']}] 已写入历史数据库（批次 #{run_id}，路径：{workspace['db']}）")
+            tested_records_by_ip[sip] = payload["records"]
+            completed_ips.add(sip)
 
         if not completed_ips:
             print("\n本轮所有目标均触发熔断保护，未写入历史数据库且未覆盖现有导出文件。")
@@ -1847,9 +2298,10 @@ def main():
             })
 
         export_recommendations(export_entries, report_iso, workspace)
+        total_elapsed = time.monotonic() - total_start
         if any(e["picked"] for e in export_entries):
             print(
-                f"\n已更新导出文件：\n"
+                f"\n全流程完成（总耗时 {total_elapsed:.1f}s），已更新导出文件：\n"
                 f"  - YAML (Merge): {workspace['yaml']}\n"
                 f"  - JSON (Worker/FlClash): {workspace['json']}"
             )

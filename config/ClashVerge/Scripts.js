@@ -1,9 +1,9 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v3.5.0 (2026-12-05)
+// Mihomo / Clash Verge 全局预处理脚本 v4.0.0 (2026-12-13)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
-//   [2] USER_CONFIG     地区分组、分流规则、节点识别与低频调优参数
+//   [2] USER_CONFIG     地区分组、MRS 规则集、节点识别与低频调优参数
 //   [3] INTERNAL & main 内部协议常量与主执行流水线
 //   [4] 阶段实现与工具函数
 // =========================================================================
@@ -61,69 +61,77 @@ const STATIC_CONFIG = {
 // [2] 业务规则与策略配置 (USER_CONFIG)
 // =========================================================================
 const USER_CONFIG = {
-  // 2.1 地区策略组（按国旗聚合，自动生成隐藏 url-test 组；aliases 供 region 字段匹配整个地区组）
+  // 2.1 地区策略组（按国旗聚合，自动生成隐藏 url-test 组；仅主力三区保持 lazy: false 热态）
   regionGroups: [
-    { id: 1, name: "🇺🇸 美国",   auto: "⚡ 美国自动",   flags: ["🇺🇸"], aliases: ["US", "USA", "AMERICA"] },
-    { id: 2, name: "🌏 日韩新", auto: "⚡ 日韩新自动", flags: ["🇯🇵", "🇰🇷", "🇸🇬"], aliases: ["JPKRSG", "EA", "EASTASIA", "APAC"] },
-    { id: 3, name: "🇨🇳 港澳台", auto: "⚡ 港澳台自动", flags: ["🇭🇰", "🇹🇼", "🇲🇴"], aliases: ["HKTW", "HKTWMO", "GAT", "GREATERCHINA"] },
-    { id: 4, name: "🇪🇺 欧洲",   auto: "⚡ 欧洲自动",   flags: ["🇩🇪", "🇬🇧", "🇫🇷", "🇮🇹", "🇳🇱"], aliases: ["EU", "EUR", "EUROPE"] },
-    { id: 5, name: "🛒 低价区", auto: "⚡ 低价区自动", flags: ["🇹🇷", "🇦🇷", "🇳🇬", "🇮🇳", "🇧🇷", "🇵🇭", "🇪🇬", "🇺🇦", "🇵🇰", "🇮🇩", "🇲🇾", "🇹🇭", "🇻🇳"], aliases: ["LOW", "CHEAP", "LOWPRICE"] }
+    { id: 1, name: "🇺🇸 美国",   auto: "⚡ 美国自动",   lazy: false, flags: ["🇺🇸"], aliases: ["US", "USA", "AMERICA"] },
+    { id: 2, name: "🌏 日韩新", auto: "⚡ 日韩新自动", lazy: false, flags: ["🇯🇵", "🇰🇷", "🇸🇬"], aliases: ["JPKRSG", "EA", "EASTASIA", "APAC"] },
+    { id: 3, name: "🇨🇳 港澳台", auto: "⚡ 港澳台自动", lazy: false, flags: ["🇭🇰", "🇹🇼", "🇲🇴"], aliases: ["HKTW", "HKTWMO", "GAT", "GREATERCHINA"] },
+    { id: 4, name: "🇪🇺 欧洲",   auto: "⚡ 欧洲自动",   lazy: true,  flags: ["🇩🇪", "🇬🇧", "🇫🇷", "🇮🇹", "🇳🇱"], aliases: ["EU", "EUR", "EUROPE"] },
+    { id: 5, name: "🛒 低价区", auto: "⚡ 低价区自动", lazy: true,  flags: ["🇹🇷", "🇦🇷", "🇳🇬", "🇮🇳", "🇧🇷", "🇵🇭", "🇪🇬", "🇺🇦", "🇵🇰", "🇮🇩", "🇲🇾", "🇹🇭", "🇻🇳"], aliases: ["LOW", "CHEAP", "LOWPRICE"] }
   ],
-  otherRegionGroup: { id: 6, name: "🗺️ 其他地区", auto: "⚡ 其他地区自动", aliases: ["OTHER", "OTHERS", "MISC"] },
+  otherRegionGroup: { id: 6, name: "🗺️ 其他地区", auto: "⚡ 其他地区自动", lazy: true, aliases: ["OTHER", "OTHERS", "MISC"] },
 
-  // 2.2 分流规则集（按匹配阶段排列，自动驱动 rule-providers 与分域加密 DNS）
-  // 规则集调序直接剪切粘贴即可：跨阶段移动仅改变匹配优先级，不影响规则拉取与 DNS 绑定
-  // noResolve: 仅纯 IP 规则集设为 true，匹配时跳过域名解析且不生成 DNS 策略
-  rulesets: {
+  // 2.2 离线预编译 MRS 规则产物根路径（由 GitHub Actions 自动编译并发布至 mrs-rules 分支）
+  mrsBaseUrl: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/mrs-rules",
+
+  // 2.3 域/IP 解耦分流桶（与 build_mrs_rules.py 的 18 个域名桶 + 11 个互斥 IP 桶严格对齐）
+  // 第一阶段仅匹配纯域名 MRS 与零 DNS 残余 classical，避免代理域名过早触发本地 DNS 解析
+  domainBuckets: {
     // 阶段 A：局域网豁免
     lan: [
-      { id: "LocalAreaNetwork", group: "DIRECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list" }
+      { id: "lan_direct",         group: "DIRECT" }
     ],
 
-    // 阶段 B：个人高优先级策略与广告/劫持拦截
+    // 阶段 B：个人高优先级策略与广告/劫持拦截（含统一编译的 Policies/*）
     policy: [
-      { id: "CustomIP",         group: "🚩 CustomIP", url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/Policies/CustomIP.list" },
-      { id: "Direct",           group: "DIRECT",      url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/Policies/Direct.list" },
-      { id: "Proxy",            group: "✈️ Overseas", url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/Policies/Proxy.list" },
-      { id: "HKTW",             group: "🇨🇳 港澳台",    url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/Policies/HKTW.list" },
-      { id: "UnBan",            group: "DIRECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list" },
-      { id: "Reject",           group: "REJECT",      url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/Policies/Reject.list" },
-      { id: "Hijacking",        group: "REJECT",      url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Hijacking/Hijacking.list" },
-      { id: "BanAD",            group: "REJECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list" },
-      { id: "BanProgramAD",     group: "REJECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list" }
+      { id: "policy_customip",    group: "🚩 CustomIP" },
+      { id: "policy_direct",      group: "DIRECT" },
+      { id: "policy_proxy",       group: "✈️ Overseas" },
+      { id: "policy_hktw",        group: "🇨🇳 港澳台" },
+      { id: "policy_unban",       group: "DIRECT" },
+      { id: "policy_reject",      group: "REJECT" }
     ],
 
-    // 阶段 C：需可切换 IP 属地的国内站点（必须置于国内直连之前，防被 ChinaDomain.cn 截胡）
+    // 阶段 C：需可切换 IP 属地的国内站点（置于国内直连之前，防被 ChinaDomain/.cn 截胡）
     cnOverride: [
-      { id: "XiaoHongShu",      group: "🌎️ IPmodify", url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/XiaoHongShu/XiaoHongShu.list" }
+      { id: "cn_ipmodify",        group: "🌎️ IPmodify" }
     ],
 
-    // 阶段 D：国内直连与 Apple（置于海外 QUIC 阻断之前，保障国内 HTTP/3 与 Apple 推送正常）
+    // 阶段 D：国内直连与 Apple（置于海外 QUIC 阻断之前，保障国内 HTTP/3 正常）
     cnDirect: [
-      { id: "HoYoverse",        group: "DIRECT",      url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/HoYoverse/HoYoverse.list" },
-      { id: "ChinaMedia",       group: "DIRECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaMedia.list" },
-      { id: "ChinaDomain",      group: "DIRECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list" },
-      { id: "Apple",            group: "🔘 Option",   url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Apple/Apple.list" }
+      { id: "cn_direct",          group: "DIRECT" },
+      { id: "cn_apple",           group: "🔘 Option" }
     ],
 
-    // 阶段 E：海外业务、通用流媒体、下载与国内 IP 兜底
+    // 阶段 E：海外业务、通用流媒体与下载
     overseas: [
-      { id: "AI",               group: "🚩 CustomIP", url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/RuleSets/AI.list" },
-      { id: "YouTube",          group: "▶️ YouTube",  url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/YouTube/YouTube.list" },
-      { id: "GoogleCNProxyIP",  group: "🚩 CustomIP", url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleCNProxyIP.list" },
-      { id: "Google",           group: "🚩 CustomIP", url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Google.list" },
-      { id: "Bybit",            group: "🇨🇳 港澳台",    url: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/main/Rules/RuleSets/Bybit.list" },
-      { id: "Microsoft",        group: "🔘 Option",   url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Microsoft/Microsoft.list" },
-      { id: "Game",             group: "🎮 Game",     url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Game/Game.list" },
-      { id: "Telegram",         group: "✈️ Overseas", url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Telegram/Telegram.list" },
-      { id: "ProxyMedia",       group: "✈️ Overseas", url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyMedia.list" },
-      { id: "ProxyGFWlist",     group: "✈️ Overseas", url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyGFWlist.list" },
-      { id: "Download",         group: "📥 Download", url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list" },
-      { id: "ChinaIp",          group: "DIRECT",      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaIp.list", noResolve: true }
+      { id: "overseas_ai",        group: "🚩 CustomIP" },
+      { id: "overseas_youtube",   group: "▶️ YouTube" },
+      { id: "overseas_google",    group: "🚩 CustomIP" },
+      { id: "overseas_bybit",     group: "🇨🇳 港澳台" },
+      { id: "overseas_microsoft", group: "🔘 Option" },
+      { id: "overseas_game",      group: "🎮 Game" },
+      { id: "overseas_proxy",     group: "✈️ Overseas" },
+      { id: "overseas_download",  group: "📥 Download" }
     ]
   },
 
-  // 2.3 内联探测屏蔽规则（拦截单栈 IP 探测与前端遥测；ping0.cc 主站走 CustomIP 检测出口）
+  // 第二阶段：全量跨阶段精确差集后的两两互斥 IP-CIDR MRS 桶（仅纯 IP 或未收录域名落入）
+  ipBuckets: [
+    { id: "direct",   group: "DIRECT" },
+    { id: "reject",   group: "REJECT" },
+    { id: "customip", group: "🚩 CustomIP" },
+    { id: "overseas", group: "✈️ Overseas" },
+    { id: "hktw",     group: "🇨🇳 港澳台" },
+    { id: "ipmodify", group: "🌎️ IPmodify" },
+    { id: "option",   group: "🔘 Option" },
+    { id: "youtube",  group: "▶️ YouTube" },
+    { id: "game",     group: "🎮 Game" },
+    { id: "download", group: "📥 Download" },
+    { id: "cn",       group: "DIRECT", noResolve: true }
+  ],
+
+  // 2.4 内联探测屏蔽规则（拦截单栈 IP 探测与前端遥测；ping0.cc 主站走 CustomIP 检测出口）
   probeBlockRules: [
     "AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,ping0.cc)),REJECT",
     "DOMAIN,ipv4.ping0.cc,REJECT",
@@ -134,10 +142,10 @@ const USER_CONFIG = {
     "DOMAIN-SUFFIX,ping0.cc,🚩 CustomIP"
   ],
 
-  // 2.4 通用非代理信息过滤（排除套餐、流量、公告、官网等订阅信息项）
+  // 2.5 通用非代理信息过滤（排除套餐、流量、公告、官网等订阅信息项）
   excludePattern: /剩余|套餐|到期|流量|更新|网址|重置|官网|防失联|过期|群组|频道|订阅|客服|公告|维护|邀请/i,
 
-  // 2.5 国家/地区识别表（同时用于节点打国旗与 region 国家缩写按国过滤展开/反查所属地区组）
+  // 2.6 国家/地区识别表（同时用于节点打国旗与 region 国家缩写按国过滤展开/反查所属地区组）
   countries: [
     { flag: "🇭🇰", keywords: ["香港", "深港", "沪港", "京港", "港", "Hong Kong"], codes: ["HK"] },
     { flag: "🇹🇼", keywords: ["台湾", "台灣", "台北", "台中", "新北", "彰化", "Taiwan"], codes: ["TW"] },
@@ -168,14 +176,15 @@ const USER_CONFIG = {
     { flag: "🇻🇳", keywords: ["越南", "胡志明", "河内", "Vietnam"], codes: ["VN"] }
   ],
 
-  // 2.6 低频调优参数（DNS 上游、测速参数与 Sniffer / Fake-IP 跳过域名）
+  // 2.7 低频调优参数（DNS 上游、测速参数与 Sniffer / Fake-IP 跳过域名）
   tuning: {
     urlTest: {
       url: "https://www.gstatic.com/generate_204",
       interval: 300,
       timeout: 5000,
       tolerance: 50,
-      expectedStatus: "204"
+      expectedStatus: "204",
+      autoLazy: true           // 全局 📶 Auto 设为按需探活，避免与主力地区组重复双倍测速
     },
     dns: {
       defaultNameserver: ["tls://223.5.5.5", "tls://1.12.12.12"],
@@ -183,33 +192,46 @@ const USER_CONFIG = {
         "https://dns.alidns.com/dns-query",
         "https://doh.pub/dns-query"
       ],
+      // 收缩为 2 路稳定海外 DoH，避免 3 路并发放大请求与静态 IP 触碰
       foreignDoh: [
         "https://1.1.1.1/dns-query",
-        "https://1.0.0.1/dns-query",
         "https://8.8.8.8/dns-query"
       ],
-      // 日常直连策略组复用国内加密 DNS，避免直连海外 DoH 超时拖慢解析
-      directGroups: ["DIRECT", "🔘 Option", "🌎️ IPmodify", "📥 Download"],
+      // 未收录域名默认走经代理的海外 DoH，杜绝 DNS 污染与泄露；默认绑 📶 Auto 绝不触碰静态 IP
+      defaultForeignGroup: "📶 Auto",
+      // 仅固定直连组走国内加密 DoH；🌎️ IPmodify 与 🔘 Option 均跟随各自策略组出口
+      directGroups: ["DIRECT", "📥 Download"],
       // 额外按策略组指定海外 DoH 出口的域名
       extraForeignPolicy: {
         "+.ping0.cc": "🚩 CustomIP"
-      }
+      },
+      // 显式锁死直连国内加密 DNS 的域名（含 .cn 与系统连通性/推送，防默认海外 DoH 拖慢或异常）
+      extraDirectPolicy: [
+        "+.cn",
+        "*.lan",
+        "*.local",
+        "localhost",
+        "captive.apple.com",
+        "+.push.apple.com"
+      ]
     },
     bypassDomains: {
       // Sniffer 与 Fake-IP 共享的局域网、系统连通性探测与 NTP 域名
       shared: [
         "*.lan", "*.local", "*.arpa", "localhost", "localhost.localdomain",
         "router.asus.com", "routerlogin.net", "captive.apple.com",
-        "+.push.apple.com", "+.icloud.com", "+.apple.com",
+        "+.push.apple.com",
         "msftconnecttest.com", "www.msftconnecttest.com", "+.msftncsi.com",
         "connectivitycheck.gstatic.com", "connectivitycheck.android.com",
         "clients3.google.com", "clients4.google.com", "android.clients.google.com",
         "time.*", "ntp.*", "+.market.xiaomi.com", "localhost.ptlogin2.qq.com",
         "+._dns-sd._udp.*", "+._services._dns-sd._udp.*"
       ],
-      // 仅 Sniffer 跳过（如 Cloudflare ECH 公共外层 SNI）
+      // 仅 Sniffer 跳过（ECH 外层 SNI 与 Apple/iCloud 保持 Fake-IP 以支持 🔘 Option 动态切换）
       snifferOnly: [
-        "cloudflare-ech.com"
+        "cloudflare-ech.com",
+        "+.icloud.com",
+        "+.apple.com"
       ],
       // 仅 Fake-IP 返回真实 IP（国产手机探测、运营商一键认证、网银支付）
       fakeIpOnly: [
@@ -243,15 +265,17 @@ const INTERNAL = {
     windowListeners: "window-listeners",
     windowListenersEnable: "window-listeners-enable"
   },
-  // 与外部测速脚本约定的命名协议，请勿随意改动
+  // 与外部测速脚本约定的命名协议，请勿随意改动（v4.0 起按静态 IP 隔离前置选择器支持跨 IP 并行）
   names: {
     staticGroupPrefix: "🏠 静态 · ",
-    probeGroup: "🧪 测速前置",
+    probeGroupPrefix: "🧪 测速前置|",
     probeProxyPrefix: "🧪 静态测速探针|",
     profileMarkerPrefix: "🧪 订阅标识|"
   },
   serverPlaceholders: ["", "1.2.3.4", "example.com", "服务器IP或域名"]
 };
+
+let compiledCountriesCache = null;
 
 function main(config, profileName = "") {
   if (!config || !Array.isArray(config.proxies) || config.proxies.length === 0) {
@@ -265,10 +289,10 @@ function main(config, profileName = "") {
   const overrides = extractMergeOverrides(config, profileName);
   const staticEntries = prepareStaticEntries(overrides.rawStaticList);
 
-  // 3. 节点国旗标注、地区归类与 region 国家/地区缩写映射
+  // 3. 节点国旗标注、单遍分桶地区归类与 region 国家/地区缩写映射
   const regions = tagAndGroupRegions(config.proxies);
 
-  // 4. 生成多静态 IP 链式代理节点与隐藏测速探针
+  // 4. 生成多静态 IP 链式代理节点与独立隐藏测速探针
   const staticChains = buildStaticChains(config, staticEntries, {
     ...regions,
     maxStaticNodes: overrides.maxStaticNodes,
@@ -283,7 +307,7 @@ function main(config, profileName = "") {
   // 6. 构建多窗口独立入站监听端口
   buildWindowListeners(config, overrides.rawWindowListeners, overrides.windowListenersEnable);
 
-  // 7. 构建规则集、分流规则与分域加密 DNS
+  // 7. 构建 MRS 规则集、域/IP 两阶段分流与防泄露加密 DNS
   buildRulesAndDns(config);
 
   return config;
@@ -465,77 +489,149 @@ function prepareStaticEntries(rawStaticList) {
       displayName,
       storageKey,
       groupName: `${INTERNAL.names.staticGroupPrefix}${displayName}`,
+      // 每个静态 IP 独享隐藏前置选择器，支持跨 IP 并行测速且单 IP 严格并发=1
+      probeGroupName: `${INTERNAL.names.probeGroupPrefix}${storageKey}`,
       // 探针名编码「显示名|存储键」，供外部测速脚本获取可读名与稳定主键
       probeProxyName: `${INTERNAL.names.probeProxyPrefix}${displayName}|${storageKey}`
     };
   });
 }
 
-// --- 阶段 3：节点打国旗、地区分组与 region 国家/地区缩写映射 -----------------
-function tagAndGroupRegions(proxies) {
-  const compiledCountries = USER_CONFIG.countries.map(item => ({
+// --- 阶段 3：预编译正则打国旗、O(N) 单遍分桶地区归类与 region 映射 -----------
+function getCompiledCountries() {
+  if (compiledCountriesCache) return compiledCountriesCache;
+  compiledCountriesCache = USER_CONFIG.countries.map(item => ({
     flag: item.flag,
     keywordRegex: item.keywords.length > 0
       ? new RegExp(item.keywords.map(escapeRegex).join("|"), "i")
       : null,
-    codes: item.codes || []
+    // 一次性预编译词边界与流量单位排除正则，避免在节点循环内重复构造 RegExp
+    codeMatchers: (item.codes || []).map(code => {
+      const escaped = escapeRegex(code);
+      return {
+        unitRe: new RegExp(`\\d+\\s*${escaped}(?=$|[^A-Za-z])`, "i"),
+        boundRe: new RegExp(`(?:^|[^A-Za-z0-9])${escaped}(?=$|[^A-Za-z])`, "i")
+      };
+    })
   }));
+  return compiledCountriesCache;
+}
 
-  proxies.forEach(proxy => {
-    if (!proxy || typeof proxy.name !== "string") return;
-    const name = proxy.name;
+function tagAndGroupRegions(proxies) {
+  const compiledCountries = getCompiledCountries();
+  const seenBaseNames = new Set();
+  const baseProxyNames = [];
+  const validNormalNames = [];
+
+  // 1) 单遍完成节点补旗、去重与信息节点过滤
+  for (let i = 0; i < proxies.length; i++) {
+    const proxy = proxies[i];
+    if (!proxy || typeof proxy.name !== "string" || !proxy.name) continue;
+
+    let name = proxy.name;
     // 已有明确国旗的节点跳过关键词补标，防止「🇺🇸 深港IPLC-洛杉矶」因入口关键词被贴双国旗跨区误归类
-    if (FLAG_REGEX.test(name)) return;
-    for (const entry of compiledCountries) {
-      const matchedKeyword = entry.keywordRegex && entry.keywordRegex.test(name);
-      const matchedCode = !matchedKeyword && entry.codes.some(code => hasCountryCode(name, code));
-      if (matchedKeyword || matchedCode) {
-        proxy.name = `${entry.flag} ${name}`;
-        break;
+    if (!FLAG_REGEX.test(name)) {
+      for (let j = 0; j < compiledCountries.length; j++) {
+        const entry = compiledCountries[j];
+        const matchedKeyword = entry.keywordRegex && entry.keywordRegex.test(name);
+        const matchedCode = !matchedKeyword && entry.codeMatchers.some(
+          m => !m.unitRe.test(name) && m.boundRe.test(name)
+        );
+        if (matchedKeyword || matchedCode) {
+          name = `${entry.flag} ${name}`;
+          proxy.name = name;
+          break;
+        }
       }
     }
+
+    if (seenBaseNames.has(name)) continue;
+    seenBaseNames.add(name);
+    baseProxyNames.push(name);
+    if (!USER_CONFIG.excludePattern.test(name)) {
+      validNormalNames.push(name);
+    }
+  }
+
+  // 2) 建立国旗 -> 地区 ID 映射，并用 1 遍 O(N) 循环同时完成国家分桶与地区分组
+  const flagToRegionId = new Map();
+  const regionNodesById = new Map();
+  USER_CONFIG.regionGroups.forEach(group => {
+    regionNodesById.set(group.id, []);
+    group.flags.forEach(flag => flagToRegionId.set(flag, group.id));
   });
+  const otherNodes = [];
+  const nodesByFlag = new Map();
 
-  const baseProxyNames = [...new Set(proxies.map(p => p && p.name).filter(Boolean))];
-  const validNormalNames = baseProxyNames.filter(n => !USER_CONFIG.excludePattern.test(n));
+  for (let i = 0; i < validNormalNames.length; i++) {
+    const name = validNormalNames[i];
+    const flags = name.match(FLAG_GLOBAL_REGEX);
+    if (!flags) {
+      otherNodes.push(name);
+      continue;
+    }
 
-  const allDefinedFlags = new Set(USER_CONFIG.regionGroups.flatMap(g => g.flags));
+    const seenFlags = new Set();
+    const matchedRegionIds = new Set();
+    for (let j = 0; j < flags.length; j++) {
+      const flag = flags[j];
+      if (seenFlags.has(flag)) continue;
+      seenFlags.add(flag);
+
+      let flagList = nodesByFlag.get(flag);
+      if (!flagList) {
+        flagList = [];
+        nodesByFlag.set(flag, flagList);
+      }
+      flagList.push(name);
+
+      const rid = flagToRegionId.get(flag);
+      if (rid !== undefined) matchedRegionIds.add(rid);
+    }
+
+    if (matchedRegionIds.size === 0) {
+      otherNodes.push(name);
+    } else {
+      matchedRegionIds.forEach(rid => regionNodesById.get(rid).push(name));
+    }
+  }
+
   const resolvedRegionGroups = USER_CONFIG.regionGroups.map(group => ({
     id: group.id,
     name: group.name,
     auto: group.auto,
+    lazy: Boolean(group.lazy),
     flags: group.flags,
     aliases: group.aliases || [],
-    nodes: validNormalNames.filter(n => group.flags.some(flag => n.includes(flag)))
+    nodes: regionNodesById.get(group.id)
   }));
 
   resolvedRegionGroups.push({
     id: USER_CONFIG.otherRegionGroup.id,
     name: USER_CONFIG.otherRegionGroup.name,
     auto: USER_CONFIG.otherRegionGroup.auto,
+    lazy: Boolean(USER_CONFIG.otherRegionGroup.lazy),
     flags: [],
     aliases: USER_CONFIG.otherRegionGroup.aliases || [],
-    nodes: validNormalNames.filter(n => ![...allDefinedFlags].some(flag => n.includes(flag)))
+    nodes: otherNodes
   });
 
   // 仅保留非空地区组，避免面板出现空组
   const activeRegionGroups = resolvedRegionGroups.filter(g => g.nodes.length > 0);
   const activeRegionById = new Map(activeRegionGroups.map(g => [g.id, g]));
 
-  // 1) 地区策略组映射：缩写 (JPKRSG/EU/HKTW) 或旧版数字编号 (1-6) -> 展开整个地区策略组节点
+  // 3) 地区策略组映射：缩写 (JPKRSG/EU/HKTW) 或旧版数字编号 (1-6) -> 展开整个地区策略组节点
   const regionGroupTokenToId = new Map();
-  const flagToRegionId = new Map();
   resolvedRegionGroups.forEach(g => {
     regionGroupTokenToId.set(String(g.id), g.id);
     g.aliases.forEach(alias => regionGroupTokenToId.set(String(alias).toUpperCase(), g.id));
-    g.flags.forEach(flag => flagToRegionId.set(flag, g.id));
   });
 
-  // 2) 国家 ISO 缩写映射：(JP/HK/SG/CA 等) -> 仅展开该国国旗节点，兜底策略组指向其所属地区组
+  // 4) 国家 ISO 缩写映射：直接 O(1) 引用已分桶的 nodesByFlag，消除重复全量扫描
   const countryCodeToEntry = new Map();
   USER_CONFIG.countries.forEach(c => {
     const regionId = flagToRegionId.get(c.flag) || USER_CONFIG.otherRegionGroup.id;
-    const countryNodes = validNormalNames.filter(n => n.includes(c.flag));
+    const countryNodes = nodesByFlag.get(c.flag) || [];
     (c.codes || []).forEach(code => {
       const up = String(code).toUpperCase();
       if (!countryCodeToEntry.has(up)) {
@@ -568,12 +664,13 @@ function tagAndGroupRegions(proxies) {
     };
 
     const addNodes = (list) => {
-      list.forEach(n => {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
         if (!seenNodes.has(n)) {
           seenNodes.add(n);
           nodes.push(n);
         }
-      });
+      }
     };
 
     rawTokens.forEach(raw => {
@@ -608,7 +705,7 @@ function tagAndGroupRegions(proxies) {
   };
 }
 
-// --- 阶段 4：构建多静态 IP 链式代理节点 (dialer-proxy) 与隐藏探针 -----------
+// --- 阶段 4：构建多静态 IP 链式代理节点 (dialer-proxy) 与独立隐藏探针 --------
 function buildStaticChains(config, staticEntries, ctx) {
   const {
     baseProxyNames,
@@ -637,7 +734,7 @@ function buildStaticChains(config, staticEntries, ctx) {
   };
 
   const staticProxyGroups = [];
-  let hasProbeProxy = false;
+  const probeGroupNames = [];
 
   if (validNormalNames.length > 0) {
     staticEntries.forEach(entry => {
@@ -654,13 +751,13 @@ function buildStaticChains(config, staticEntries, ctx) {
       if (staticTemplate.username === "") delete staticTemplate.username;
       if (staticTemplate.password === "") delete staticTemplate.password;
 
-      // 1) 专属隐藏测速探针（共用 🧪 测速前置 组）
+      // 1) 专属隐藏测速探针，指向当前静态 IP 独享的隐藏前置选择器
       if (pushUniqueProxy({
         ...staticTemplate,
         name: entry.probeProxyName,
-        "dialer-proxy": INTERNAL.names.probeGroup
+        "dialer-proxy": entry.probeGroupName
       })) {
-        hasProbeProxy = true;
+        probeGroupNames.push(entry.probeGroupName);
       }
 
       const groupChainNames = [];
@@ -708,25 +805,25 @@ function buildStaticChains(config, staticEntries, ctx) {
     });
   }
 
-  return { staticProxyGroups, hasProbeProxy };
+  return { staticProxyGroups, probeGroupNames };
 }
 
 // --- 阶段 5：构建策略组 (proxy-groups) ------------------------------------
 function buildProxyGroups(config, regions, staticChains, cleanProfileName) {
   const { validNormalNames, activeRegionGroups, allRegionGroupNames } = regions;
-  const { staticProxyGroups, hasProbeProxy } = staticChains;
+  const { staticProxyGroups, probeGroupNames } = staticChains;
   const staticGroupNames = staticProxyGroups.map(g => g.name);
   const ut = USER_CONFIG.tuning.urlTest;
 
-  // 地区与全局自动测速组仅测机场节点（不触及静态 IP），lazy: false 保持热态
-  const createUrlTestGroup = (name, nodeList, hidden = false) => ({
+  // 地区与全局自动测速组仅测机场节点（不触及静态 IP），冷门地区与全局组按需懒测
+  const createUrlTestGroup = (name, nodeList, hidden = false, lazy = true) => ({
     name,
     type: "url-test",
     url: ut.url,
     interval: ut.interval,
     timeout: ut.timeout,
     tolerance: ut.tolerance,
-    lazy: false,
+    lazy,
     "expected-status": ut.expectedStatus,
     ...(hidden ? { hidden: true } : {}),
     proxies: nodeList.length > 0 ? nodeList : ["DIRECT"]
@@ -787,17 +884,19 @@ function buildProxyGroups(config, regions, staticChains, cleanProfileName) {
       proxies: ["✈️ Overseas", "DIRECT", "🚩 CustomIP", ...staticGroupNames, ...allRegionGroupNames, "📶 Auto"]
     },
 
-    // 全局与后台隐藏地区自动测速组
-    createUrlTestGroup("📶 Auto", validNormalNames, false),
-    ...activeRegionGroups.map(g => createUrlTestGroup(g.auto, g.nodes, true)),
+    // 全局按需自动测速组与各地区后台隐藏自动测速组（主力三区保持热态，其余按需懒测）
+    createUrlTestGroup("📶 Auto", validNormalNames, false, ut.autoLazy),
+    ...activeRegionGroups.map(g => createUrlTestGroup(g.auto, g.nodes, true, g.lazy)),
 
-    // 隐藏测速前置选择器（仅外部测速脚本通过 REST API 调度）
-    ...(hasProbeProxy && validNormalNames.length > 0 ? [{
-      name: INTERNAL.names.probeGroup,
-      type: "select",
-      hidden: true,
-      proxies: validNormalNames
-    }] : []),
+    // 各静态 IP 独立隐藏测速前置选择器（仅外部测速脚本通过 REST API 调度）
+    ...(validNormalNames.length > 0
+      ? probeGroupNames.map(groupName => ({
+          name: groupName,
+          type: "select",
+          hidden: true,
+          proxies: validNormalNames
+        }))
+      : []),
 
     // 隐藏订阅标识组（向外部测速脚本透传客户端当前真实订阅名，零网络开销）
     ...(cleanProfileName ? [{
@@ -870,25 +969,61 @@ function buildWindowListeners(config, rawWindowListeners, enabled) {
   }
 }
 
-// --- 阶段 7：构建规则集 (rule-providers)、分流规则与分域加密 DNS -----------
+// --- 阶段 7：构建 MRS 规则集、域/IP 两阶段分流与防泄露加密 DNS ---------------
 function buildRulesAndDns(config) {
-  const { rulesets, probeBlockRules } = USER_CONFIG;
-  const allRulesets = Object.values(rulesets).flat();
+  const { domainBuckets, ipBuckets, probeBlockRules } = USER_CONFIG;
+  const baseUrl = String(USER_CONFIG.mrsBaseUrl).replace(/\/+$/, "");
+  const allDomainBuckets = Object.values(domainBuckets).flat();
   const ruleProviders = {};
 
-  allRulesets.forEach(item => {
-    const providerName = `script_${item.id}`;
-    ruleProviders[providerName] = {
-      type: "http",
-      behavior: "classical",
-      format: "text",
-      path: `./rules/${providerName}.list`,
-      url: item.url,
-      interval: 86400,
-      "size-limit": 33554432,
-      proxy: "📶 Auto"
-    };
+  const makeProvider = (behavior, format, path, url) => ({
+    type: "http",
+    behavior,
+    format,
+    path,
+    url,
+    interval: 86400,
+    "size-limit": 33554432,
+    proxy: "📶 Auto"
   });
+
+  // 1) 注册 18 组预编译域名 MRS 与零 DNS 残余 classical
+  allDomainBuckets.forEach(item => {
+    const domKey = `mrs_dom_${item.id}`;
+    const clsKey = `mrs_cls_${item.id}`;
+    ruleProviders[domKey] = makeProvider(
+      "domain",
+      "mrs",
+      `./rules/${domKey}.mrs`,
+      `${baseUrl}/domain/${item.id}.mrs`
+    );
+    ruleProviders[clsKey] = makeProvider(
+      "classical",
+      "text",
+      `./rules/${clsKey}.list`,
+      `${baseUrl}/classical/${item.id}.list`
+    );
+  });
+
+  // 2) 注册零 DNS 海外 QUIC 拦截域名树（覆盖纯海外代理域名，瞬时阻断 UDP 443 回退 TCP）
+  ruleProviders.mrs_dom_overseas_quic = makeProvider(
+    "domain",
+    "mrs",
+    "./rules/mrs_dom_overseas_quic.mrs",
+    `${baseUrl}/domain/overseas_quic.mrs`
+  );
+
+  // 3) 注册 11 组跨阶段两两互斥 IP-CIDR MRS
+  ipBuckets.forEach(item => {
+    const ipKey = `mrs_ip_${item.id}`;
+    ruleProviders[ipKey] = makeProvider(
+      "ipcidr",
+      "mrs",
+      `./rules/${ipKey}.mrs`,
+      `${baseUrl}/ip/${item.id}.mrs`
+    );
+  });
+
   config["rule-providers"] = ruleProviders;
 
   // 校验目标策略组是否存在，防止当前订阅缺少某地区节点（如港澳台）时引发内核校验失败
@@ -905,45 +1040,68 @@ function buildRulesAndDns(config) {
     return defaultFallback;
   };
 
-  const toRuleLines = list => list.map(item => {
+  const toDomainPhaseLines = list => list.flatMap(item => {
     const targetGroup = resolveRuleGroup(item);
-    return item.noResolve
-      ? `RULE-SET,script_${item.id},${targetGroup},no-resolve`
-      : `RULE-SET,script_${item.id},${targetGroup}`;
+    return [
+      `RULE-SET,mrs_dom_${item.id},${targetGroup}`,
+      `RULE-SET,mrs_cls_${item.id},${targetGroup}`
+    ];
   });
 
-  // 规则顺序：局域网/NTP -> 探测屏蔽 -> 策略与广告 -> 可切属地国内站 -> 国内与 Apple -> 海外 QUIC 阻断 -> 海外业务 -> 国内 IP/兜底
+  const toIpPhaseLines = list => list.map(item => {
+    const targetGroup = resolveRuleGroup(item);
+    return item.noResolve
+      ? `RULE-SET,mrs_ip_${item.id},${targetGroup},no-resolve`
+      : `RULE-SET,mrs_ip_${item.id},${targetGroup}`;
+  });
+
+  // 两阶段规则流水线：
+  //   阶段 1（零本地 DNS）：局域网/NTP -> 探测屏蔽 -> 全部五阶段纯域名 MRS 与零 DNS 残余规则 -> 零 DNS 海外 QUIC 阻断
+  //   阶段 2（IP 与兜底）：长尾非国内 QUIC 阻断 -> 互斥 IP-CIDR MRS -> GEOIP,CN -> MATCH
   config.rules = [
     "GEOIP,LAN,DIRECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT",
-    ...toRuleLines(rulesets.lan),
+    ...toDomainPhaseLines(domainBuckets.lan),
     ...probeBlockRules,
-    ...toRuleLines(rulesets.policy),
-    ...toRuleLines(rulesets.cnOverride),
-    ...toRuleLines(rulesets.cnDirect),
+    ...toDomainPhaseLines(domainBuckets.policy),
+    ...toDomainPhaseLines(domainBuckets.cnOverride),
+    ...toDomainPhaseLines(domainBuckets.cnDirect),
     "DOMAIN-SUFFIX,cn,DIRECT",
-    // 阻断非国内 IP 的 UDP 443 (QUIC) 促使其回退 TCP；普通 TCP 在 NETWORK,UDP 处直接短路
+    // 已知纯海外代理域名零 DNS 瞬时阻断 UDP 443，不触发本地解析
+    "AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,mrs_dom_overseas_quic)),REJECT",
+    ...toDomainPhaseLines(domainBuckets.overseas),
+    // 未收录长尾海外域名的 UDP 443 回退至 GEOIP,CN 阻断；普通 TCP 在 NETWORK,UDP 处直接短路
     "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOIP,CN)))),REJECT",
-    ...toRuleLines(rulesets.overseas),
+    ...toIpPhaseLines(ipBuckets),
     "GEOIP,CN,DIRECT",
     "MATCH,♾️ Final"
   ];
 
-  // 分域加密 DNS：通过 #策略组名 让海外 DoH 解析出口随策略组切换同步跟随
+  // 防污染与防泄露分域加密 DNS：
+  //   - 未收录域名默认走经代理的海外 DoH，不触碰国内公共 DNS
+  //   - 已知国内域名与 .cn 显式走国内加密 DoH (#DIRECT)
+  //   - 🌎️ IPmodify、🔘 Option 及所有海外策略组均通过 #策略组名 随出口同步跟随
   const dnsCfg = USER_CONFIG.tuning.dns;
   const directDnsGroups = new Set(dnsCfg.directGroups);
+  const cnEncryptedDirect = dnsCfg.cnEncrypted.map(url => `${url}#DIRECT`);
   const foreignDohViaGroup = groupName => dnsCfg.foreignDoh.map(url => `${url}#${groupName}`);
+  const defaultForeignGroup = validTargets.has(dnsCfg.defaultForeignGroup)
+    ? dnsCfg.defaultForeignGroup
+    : defaultFallback;
 
   const nameserverPolicy = {};
+  dnsCfg.extraDirectPolicy.forEach(domain => {
+    nameserverPolicy[domain] = cnEncryptedDirect;
+  });
   Object.entries(dnsCfg.extraForeignPolicy).forEach(([domain, group]) => {
     const targetGroup = validTargets.has(group) ? group : defaultFallback;
     nameserverPolicy[domain] = foreignDohViaGroup(targetGroup);
   });
-  allRulesets.forEach(item => {
+  allDomainBuckets.forEach(item => {
     const targetGroup = resolveRuleGroup(item);
-    if (targetGroup === "REJECT" || item.noResolve) return;
-    nameserverPolicy[`rule-set:script_${item.id}`] = directDnsGroups.has(targetGroup)
-      ? dnsCfg.cnEncrypted
+    if (targetGroup === "REJECT") return;
+    nameserverPolicy[`rule-set:mrs_dom_${item.id}`] = directDnsGroups.has(targetGroup)
+      ? cnEncryptedDirect
       : foreignDohViaGroup(targetGroup);
   });
 
@@ -954,15 +1112,16 @@ function buildRulesAndDns(config) {
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "blacklist",
-    "prefer-h3": false,                         // 配合 respect-rules 关闭 DoH HTTP/3 规避潜在兼容问题
-    "respect-rules": true,                      // DNS 请求遵循分流规则（需搭配 proxy-server-nameserver）
+    "prefer-h3": false,                          // 配合 respect-rules 关闭 DoH HTTP/3 规避潜在兼容问题
+    "respect-rules": true,                       // DNS 请求遵循分流规则（需搭配 proxy-server-nameserver）
+    "direct-nameserver-follow-policy": false,    // 直连出站强制使用 direct-nameserver，避免策略组选 DIRECT 时直拨海外 DoH 超时
     "use-hosts": true,
     "use-system-hosts": true,
     "fake-ip-filter": [...shared, ...fakeIpOnly],
     "default-nameserver": dnsCfg.defaultNameserver,
-    nameserver: dnsCfg.cnEncrypted,
-    "direct-nameserver": dnsCfg.cnEncrypted,
-    "proxy-server-nameserver": dnsCfg.cnEncrypted, // 代理域名走国内加密 DNS，防止解析循环依赖
+    nameserver: foreignDohViaGroup(defaultForeignGroup),
+    "direct-nameserver": cnEncryptedDirect,
+    "proxy-server-nameserver": cnEncryptedDirect, // 代理节点域名锁死直连国内加密 DNS，防止解析循环依赖
     "nameserver-policy": nameserverPolicy
   };
 }
@@ -997,13 +1156,6 @@ function sanitizeProfileMarker(profileName) {
     .replace(/[\r\n|]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-// 国家代码词边界校验：允许 US01 等后接数字，但排除 "100GB" 等前接数字的流量单位误匹配
-function hasCountryCode(name, code) {
-  const escaped = escapeRegex(code);
-  if (new RegExp(`\\d+\\s*${escaped}(?=$|[^A-Za-z])`, "i").test(name)) return false;
-  return new RegExp(`(?:^|[^A-Za-z0-9])${escaped}(?=$|[^A-Za-z])`, "i").test(name);
 }
 
 // 32 位 FNV-1a 摘要：仅在多个静态 IP 共用网关 (host:port) 时区分 username，不暴露明文凭证
