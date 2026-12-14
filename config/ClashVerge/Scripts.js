@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.0.0 (2026-12-13)
+// Mihomo / Clash Verge 全局预处理脚本 v4.0.1 (2026-12-14)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -187,9 +187,11 @@ const USER_CONFIG = {
       autoLazy: true           // 全局 📶 Auto 设为按需探活，避免与主力地区组重复双倍测速
     },
     dns: {
-      defaultNameserver: ["tls://223.5.5.5", "tls://1.12.12.12"],
+      // 仅用于引导解析域名型上游 DNS，不经手用户域名，零泄露风险；避开已下线的 1.12.12.12 DoT 与移动网络 853 干扰
+      defaultNameserver: ["223.5.5.5", "119.29.29.29"],
+      // 阿里使用 IP 直连 DoH 省去引导解析，DNSPod 遵守官方要求使用域名型 DoH
       cnEncrypted: [
-        "https://dns.alidns.com/dns-query",
+        "https://223.5.5.5/dns-query",
         "https://doh.pub/dns-query"
       ],
       // 收缩为 2 路稳定海外 DoH，避免 3 路并发放大请求与静态 IP 触碰
@@ -197,22 +199,39 @@ const USER_CONFIG = {
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/dns-query"
       ],
-      // 未收录域名默认走经代理的海外 DoH，杜绝 DNS 污染与泄露；默认绑 📶 Auto 绝不触碰静态 IP
-      defaultForeignGroup: "📶 Auto",
+      // 未收录域名默认海外 DoH 与规则集拉取优先复用已热态 (lazy: false) 的低延迟隐藏地区自动组，
+      // 避免移动网唤醒时触发懒测的 📶 Auto 全量探活卡顿，且绝不触碰静态 IP 或 DIRECT
+      defaultForeignGroups: ["⚡ 港澳台自动", "⚡ 日韩新自动", "⚡ 美国自动", "📶 Auto"],
       // 仅固定直连组走国内加密 DoH；🌎️ IPmodify 与 🔘 Option 均跟随各自策略组出口
       directGroups: ["DIRECT", "📥 Download"],
       // 额外按策略组指定海外 DoH 出口的域名
       extraForeignPolicy: {
         "+.ping0.cc": "🚩 CustomIP"
       },
-      // 显式锁死直连国内加密 DNS 的域名（含 .cn 与系统连通性/推送，防默认海外 DoH 拖慢或异常）
+      // 显式锁死直连国内加密 DNS 的域名（补齐非 .cn 的微信/QQ 核心域与国产系统探测域，防 MRS 未就绪或漏网时穿透至海外 DoH）
       extraDirectPolicy: [
         "+.cn",
         "+.lan",
         "+.local",
         "localhost",
         "captive.apple.com",
-        "+.push.apple.com"
+        "+.push.apple.com",
+        "+.qq.com",
+        "+.wechat.com",
+        "+.weixin.com",
+        "+.gtimg.com",
+        "+.servicewechat.com",
+        "+.tenpay.com",
+        "+.weixinbridge.com",
+        "+.myqcloud.com",
+        "connectivitycheck.platform.hicloud.com",
+        "+.wifi.huawei.com",
+        "connect.rom.miui.com",
+        "connectivitycheck.platform.xiaomi.com",
+        "conn1.coloros.com",
+        "conn2.coloros.com",
+        "connectivitycheck.platform.hihonorcloud.com",
+        "connectivitycheck.meizu.com"
       ]
     },
     bypassDomains: {
@@ -233,7 +252,7 @@ const USER_CONFIG = {
         "+.icloud.com",
         "+.apple.com"
       ],
-      // 仅 Fake-IP 返回真实 IP（国产手机探测、运营商一键认证、网银支付）
+      // 仅 Fake-IP 返回真实 IP（国产手机探测、运营商一键认证、网银支付及微信/QQ 核心域，防移动切网 Fake-IP 假死）
       fakeIpOnly: [
         "dns.msftncsi.com", "clients1.google.com", "play.googleapis.com", "+.cn",
         "connectivitycheck.platform.hicloud.com", "+.wifi.huawei.com",
@@ -244,7 +263,9 @@ const USER_CONFIG = {
         "+.cmpassport.com", "+.10010.com", "open.e.189.cn", "opencloud.wostore.cn",
         "id.mail.wo.cn", "mdn.open.wo.cn", "hmrz.wo.cn", "enrichgw.10010.com",
         "+.cmbchina.com", "+.ccb.com", "+.bankcomm.com", "+.bocomcc.com",
-        "+.pingan.com.cn", "+.alipay.com", "+.alipayobjects.com", "id6.me"
+        "+.pingan.com.cn", "+.alipay.com", "+.alipayobjects.com", "id6.me",
+        "+.qq.com", "+.wechat.com", "+.weixin.com", "+.gtimg.com",
+        "+.servicewechat.com", "+.tenpay.com", "+.weixinbridge.com", "+.myqcloud.com"
       ]
     }
   }
@@ -972,9 +993,26 @@ function buildWindowListeners(config, rawWindowListeners, enabled) {
 // --- 阶段 7：构建 MRS 规则集、域/IP 两阶段分流与防泄露加密 DNS ---------------
 function buildRulesAndDns(config) {
   const { domainBuckets, ipBuckets, probeBlockRules } = USER_CONFIG;
+  const dnsCfg = USER_CONFIG.tuning.dns;
   const baseUrl = String(USER_CONFIG.mrsBaseUrl).replace(/\/+$/, "");
   const allDomainBuckets = Object.values(domainBuckets).flat();
   const ruleProviders = {};
+
+  // 校验目标策略组是否存在，防止当前订阅缺少某地区节点（如港澳台）时引发内核校验失败
+  const validTargets = new Set([
+    "DIRECT",
+    "REJECT",
+    ...(Array.isArray(config["proxy-groups"]) ? config["proxy-groups"].map(g => g.name) : [])
+  ]);
+  const defaultFallback = validTargets.has("✈️ Overseas") ? "✈️ Overseas" : "DIRECT";
+
+  // 优先选用已保持热态 (lazy: false) 的低延迟隐藏地区自动组承担默认海外 DoH 与规则集拉取，
+  // 避免移动网唤醒时触发懒测的 📶 Auto 全量节点探活，且绝不触碰静态 IP 或 DIRECT
+  const foreignGroupCandidates = Array.isArray(dnsCfg.defaultForeignGroups)
+    ? dnsCfg.defaultForeignGroups
+    : [dnsCfg.defaultForeignGroup].filter(Boolean);
+  const defaultForeignGroup =
+    foreignGroupCandidates.find(g => validTargets.has(g)) || defaultFallback;
 
   const makeProvider = (behavior, format, path, url) => ({
     type: "http",
@@ -984,7 +1022,7 @@ function buildRulesAndDns(config) {
     url,
     interval: 86400,
     "size-limit": 33554432,
-    proxy: "📶 Auto"
+    proxy: defaultForeignGroup
   });
 
   // 1) 注册 18 组预编译域名 MRS 与零 DNS 残余 classical
@@ -1025,14 +1063,6 @@ function buildRulesAndDns(config) {
   });
 
   config["rule-providers"] = ruleProviders;
-
-  // 校验目标策略组是否存在，防止当前订阅缺少某地区节点（如港澳台）时引发内核校验失败
-  const validTargets = new Set([
-    "DIRECT",
-    "REJECT",
-    ...(Array.isArray(config["proxy-groups"]) ? config["proxy-groups"].map(g => g.name) : [])
-  ]);
-  const defaultFallback = validTargets.has("✈️ Overseas") ? "✈️ Overseas" : "DIRECT";
 
   const resolveRuleGroup = item => {
     if (validTargets.has(item.group)) return item.group;
@@ -1081,13 +1111,9 @@ function buildRulesAndDns(config) {
   //   - 未收录域名默认走经代理的海外 DoH，不触碰国内公共 DNS
   //   - 已知国内域名与 .cn 显式走国内加密 DoH (#DIRECT)
   //   - 🌎️ IPmodify、🔘 Option 及所有海外策略组均通过 #策略组名 随出口同步跟随
-  const dnsCfg = USER_CONFIG.tuning.dns;
   const directDnsGroups = new Set(dnsCfg.directGroups);
   const cnEncryptedDirect = dnsCfg.cnEncrypted.map(url => `${url}#DIRECT`);
   const foreignDohViaGroup = groupName => dnsCfg.foreignDoh.map(url => `${url}#${groupName}`);
-  const defaultForeignGroup = validTargets.has(dnsCfg.defaultForeignGroup)
-    ? dnsCfg.defaultForeignGroup
-    : defaultFallback;
 
   const nameserverPolicy = {};
   dnsCfg.extraDirectPolicy.forEach(domain => {
