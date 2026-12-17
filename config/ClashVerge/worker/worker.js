@@ -1,5 +1,5 @@
 // =========================================================================
-// FlClash 远程脚本动态注入 Worker - 适配 Scripts v4.0.0 (KV + 上游边缘缓存)
+// FlClash 远程脚本动态注入 Worker - 最近更新 2026-12-17, 适配 Scripts v4.0.0 及以上 (KV + 上游边缘缓存)
 // =========================================================================
 // 绑定与变量配置（Settings -> Bindings / Variables and Secrets）：
 //   CONFIG_KV       [KV 绑定]  绑定存放 PRIVATE_CONFIG 的 KV 命名空间（优先读取）
@@ -112,13 +112,20 @@ function buildCacheEntry(scriptText, etag, lastModified) {
   return new Response(scriptText, { status: 200, headers });
 }
 
-async function fetchUpstreamOrigin(rawUrl, conditionalHeaders = {}) {
-  return fetch(rawUrl, {
-    cf: { cacheTtl: 0 },
-    headers: {
-      "User-Agent": "FlClash-Script-Merger",
-      ...conditionalHeaders
-    }
+async function fetchUpstreamOrigin(rawUrl, conditionalHeaders = {}, bustCache = false) {
+  const targetUrl = new URL(rawUrl);
+  const headers = {
+    "User-Agent": "FlClash-Script-Merger",
+    "Cache-Control": "no-cache",
+    ...conditionalHeaders
+  };
+  if (bustCache) {
+    targetUrl.searchParams.set("_cb", String(Date.now()));
+    headers["Pragma"] = "no-cache";
+  }
+  return fetch(targetUrl.toString(), {
+    cf: { cacheTtl: 0, cacheEverything: false },
+    headers
   });
 }
 
@@ -156,7 +163,7 @@ async function loadPublicScript(rawUrl, forceRefresh, ctx) {
 
   let upstream;
   try {
-    upstream = await fetchUpstreamOrigin(rawUrl);
+    upstream = await fetchUpstreamOrigin(rawUrl, {}, forceRefresh);
   } catch {
     return { ok: false, status: 502, error: "Upstream fetch failed" };
   }
