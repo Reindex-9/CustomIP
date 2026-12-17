@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.0.1 (2026-12-14)
+// Mihomo / Clash Verge 全局预处理脚本 v4.0.2 (2026-12-15)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -974,7 +974,7 @@ function buildWindowListeners(config, rawWindowListeners, enabled) {
     const listenerObj = {
       name: listenerName,
       type: listenerType,
-      port,
+      port: String(port),
       listen: String(item.listen ?? "").trim() || "127.0.0.1",
       proxy: targetProxy
     };
