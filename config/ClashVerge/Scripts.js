@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.1.2 (2026-12-17)
+// Mihomo / Clash Verge 全局预处理脚本 v4.1.0 (2026-12-17)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -1137,17 +1137,19 @@ function buildRulesAndDns(config) {
   });
 
   const prevDns = config.dns && typeof config.dns === "object" ? config.dns : {};
+  const hasPrevProxyDns =
+    Array.isArray(prevDns["proxy-server-nameserver"]) &&
+    prevDns["proxy-server-nameserver"].length > 0;
   const { shared, fakeIpOnly } = USER_CONFIG.tuning.bypassDomains;
   config.dns = {
-    ...(prevDns.listen ? { listen: prevDns.listen } : {}),
-    ...(prevDns.ipv6 !== undefined ? { ipv6: prevDns.ipv6 } : {}),
+    ...prevDns,
     enable: true,
     "cache-algorithm": "arc",
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "blacklist",
-    "prefer-h3": false,                          // 关闭 DoH HTTP/3 规避潜在兼容问题
-    "respect-rules": false,                      // 各上游均已显式指定 #DIRECT / #策略组名，关闭以避免二开客户端覆写触发回环
+    "prefer-h3": false,                          // 配合 respect-rules 关闭 DoH HTTP/3 规避潜在兼容问题
+    "respect-rules": true,                       // DNS 请求遵循分流规则（需搭配 proxy-server-nameserver）
     "direct-nameserver-follow-policy": false,    // 直连出站强制使用 direct-nameserver，避免策略组选 DIRECT 时直拨海外 DoH 超时
     "use-hosts": true,
     "use-system-hosts": true,
@@ -1155,9 +1157,12 @@ function buildRulesAndDns(config) {
     "default-nameserver": dnsCfg.defaultNameserver,
     nameserver: foreignDohViaGroup(defaultForeignGroup),
     "direct-nameserver": cnEncryptedDirect,
-    "proxy-server-nameserver": dnsCfg.proxyServerNameserver,
+    ...(hasPrevProxyDns ? {} : { "proxy-server-nameserver": cnEncryptedDirect }),
     "nameserver-policy": nameserverPolicy
   };
+
+  delete config.dns.fallback;
+  delete config.dns["fallback-filter"];
 }
 
 // --- 纯工具函数 -----------------------------------------------------------
