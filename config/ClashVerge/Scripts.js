@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.0.2 (2026-12-15)
+// Mihomo / Clash Verge 全局预处理脚本 v4.1.2 (2026-12-17)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -63,13 +63,13 @@ const STATIC_CONFIG = {
 const USER_CONFIG = {
   // 2.1 地区策略组（按国旗聚合，自动生成隐藏 url-test 组；仅主力三区保持 lazy: false 热态）
   regionGroups: [
-    { id: 1, name: "🇺🇸 美国",   auto: "⚡ 美国自动",   lazy: false, flags: ["🇺🇸"], aliases: ["US", "USA", "AMERICA"] },
-    { id: 2, name: "🌏 日韩新", auto: "⚡ 日韩新自动", lazy: false, flags: ["🇯🇵", "🇰🇷", "🇸🇬"], aliases: ["JPKRSG", "EA", "EASTASIA", "APAC"] },
-    { id: 3, name: "🇨🇳 港澳台", auto: "⚡ 港澳台自动", lazy: false, flags: ["🇭🇰", "🇹🇼", "🇲🇴"], aliases: ["HKTW", "HKTWMO", "GAT", "GREATERCHINA"] },
-    { id: 4, name: "🇪🇺 欧洲",   auto: "⚡ 欧洲自动",   lazy: true,  flags: ["🇩🇪", "🇬🇧", "🇫🇷", "🇮🇹", "🇳🇱"], aliases: ["EU", "EUR", "EUROPE"] },
-    { id: 5, name: "🛒 低价区", auto: "⚡ 低价区自动", lazy: true,  flags: ["🇹🇷", "🇦🇷", "🇳🇬", "🇮🇳", "🇧🇷", "🇵🇭", "🇪🇬", "🇺🇦", "🇵🇰", "🇮🇩", "🇲🇾", "🇹🇭", "🇻🇳"], aliases: ["LOW", "CHEAP", "LOWPRICE"] }
+    { id: 1, name: "🇺🇸 美国",   auto: "auto-us",   lazy: false, flags: ["🇺🇸"], aliases: ["US", "USA", "AMERICA"] },
+    { id: 2, name: "🌏 日韩新", auto: "auto-ea",   lazy: false, flags: ["🇯🇵", "🇰🇷", "🇸🇬"], aliases: ["JPKRSG", "EA", "EASTASIA", "APAC"] },
+    { id: 3, name: "🇨🇳 港澳台", auto: "auto-hktw", lazy: false, flags: ["🇭🇰", "🇹🇼", "🇲🇴"], aliases: ["HKTW", "HKTWMO", "GAT", "GREATERCHINA"] },
+    { id: 4, name: "🇪🇺 欧洲",   auto: "auto-eu",   lazy: true,  flags: ["🇩🇪", "🇬🇧", "🇫🇷", "🇮🇹", "🇳🇱"], aliases: ["EU", "EUR", "EUROPE"] },
+    { id: 5, name: "🛒 低价区", auto: "auto-low",  lazy: true,  flags: ["🇹🇷", "🇦🇷", "🇳🇬", "🇮🇳", "🇧🇷", "🇵🇭", "🇪🇬", "🇺🇦", "🇵🇰", "🇮🇩", "🇲🇾", "🇹🇭", "🇻🇳"], aliases: ["LOW", "CHEAP", "LOWPRICE"] }
   ],
-  otherRegionGroup: { id: 6, name: "🗺️ 其他地区", auto: "⚡ 其他地区自动", lazy: true, aliases: ["OTHER", "OTHERS", "MISC"] },
+  otherRegionGroup: { id: 6, name: "🗺️ 其他地区", auto: "auto-other", lazy: true, aliases: ["OTHER", "OTHERS", "MISC"] },
 
   // 2.2 离线预编译 MRS 规则产物根路径（由 GitHub Actions 自动编译并发布至 mrs-rules 分支）
   mrsBaseUrl: "https://raw.githubusercontent.com/Reindex-9/CustomIP/refs/heads/mrs-rules",
@@ -189,6 +189,11 @@ const USER_CONFIG = {
     dns: {
       // 仅用于引导解析域名型上游 DNS，不经手用户域名，零泄露风险；避开已下线的 1.12.12.12 DoT 与移动网络 853 干扰
       defaultNameserver: ["223.5.5.5", "119.29.29.29"],
+      // 代理节点域名专用解析：纯 IP DoH 且不带 #DIRECT，规避域名型 DoH 引导回环与客户端片段校验问题
+      proxyServerNameserver: [
+        "https://223.5.5.5/dns-query",
+        "https://223.6.6.6/dns-query"
+      ],
       // 阿里使用 IP 直连 DoH 省去引导解析，DNSPod 遵守官方要求使用域名型 DoH
       cnEncrypted: [
         "https://223.5.5.5/dns-query",
@@ -201,7 +206,7 @@ const USER_CONFIG = {
       ],
       // 未收录域名默认海外 DoH 与规则集拉取优先复用已热态 (lazy: false) 的低延迟隐藏地区自动组，
       // 避免移动网唤醒时触发懒测的 📶 Auto 全量探活卡顿，且绝不触碰静态 IP 或 DIRECT
-      defaultForeignGroups: ["⚡ 港澳台自动", "⚡ 日韩新自动", "⚡ 美国自动", "📶 Auto"],
+      defaultForeignGroups: ["auto-hktw", "auto-ea", "auto-us", "📶 Auto"],
       // 仅固定直连组走国内加密 DoH；🌎️ IPmodify 与 🔘 Option 均跟随各自策略组出口
       directGroups: ["DIRECT", "📥 Download"],
       // 额外按策略组指定海外 DoH 出口的域名
@@ -1131,15 +1136,18 @@ function buildRulesAndDns(config) {
       : foreignDohViaGroup(targetGroup);
   });
 
+  const prevDns = config.dns && typeof config.dns === "object" ? config.dns : {};
   const { shared, fakeIpOnly } = USER_CONFIG.tuning.bypassDomains;
   config.dns = {
+    ...(prevDns.listen ? { listen: prevDns.listen } : {}),
+    ...(prevDns.ipv6 !== undefined ? { ipv6: prevDns.ipv6 } : {}),
     enable: true,
     "cache-algorithm": "arc",
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "blacklist",
-    "prefer-h3": false,                          // 配合 respect-rules 关闭 DoH HTTP/3 规避潜在兼容问题
-    "respect-rules": true,                       // DNS 请求遵循分流规则（需搭配 proxy-server-nameserver）
+    "prefer-h3": false,                          // 关闭 DoH HTTP/3 规避潜在兼容问题
+    "respect-rules": false,                      // 各上游均已显式指定 #DIRECT / #策略组名，关闭以避免二开客户端覆写触发回环
     "direct-nameserver-follow-policy": false,    // 直连出站强制使用 direct-nameserver，避免策略组选 DIRECT 时直拨海外 DoH 超时
     "use-hosts": true,
     "use-system-hosts": true,
@@ -1147,7 +1155,7 @@ function buildRulesAndDns(config) {
     "default-nameserver": dnsCfg.defaultNameserver,
     nameserver: foreignDohViaGroup(defaultForeignGroup),
     "direct-nameserver": cnEncryptedDirect,
-    "proxy-server-nameserver": cnEncryptedDirect, // 代理节点域名锁死直连国内加密 DNS，防止解析循环依赖
+    "proxy-server-nameserver": dnsCfg.proxyServerNameserver,
     "nameserver-policy": nameserverPolicy
   };
 }
