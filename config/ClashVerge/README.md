@@ -291,8 +291,8 @@ python config/ClashVerge/build_mrs_rules.py --repo-root . --out-dir /tmp/mrs-dry
 # Windows（PowerShell）：查看端口监听状态与占用进程 PID
 netstat -ano | findstr ":17801"
 
-# 核对进程名与可执行文件路径：将 12345 替换为上一步末尾的数字(即 PID)；多客户端内核常同名，按路径区分最准确；若 Path 为空，改用管理员权限执行或在任务管理器「详细信息」中右键打开文件位置）
-Get-Process -Id 12345 | Select-Object ProcessName, Path
+# 核对进程名与可执行文件路径：将 <PID> 替换为上一步末尾的数字(即进程号)；多客户端内核常同名，按路径区分最准确；若 Path 为空，改用管理员权限执行或在任务管理器「详细信息」中右键打开文件位置）
+Get-Process -Id <PID> | Select-Object ProcessName, Path
 
 # 通过独立端口发起出站请求（socks5h 确保远程解析域名）
 curl.exe -x socks5h://127.0.0.1:17801 [https://api.ipify.org](https://api.ipify.org)
@@ -302,8 +302,8 @@ curl.exe -x socks5h://127.0.0.1:17801 [https://api.ipify.org](https://api.ipify.
 # macOS / Linux：仅筛选 TCP LISTEN 状态（开启服务模式或 TUN 以 root 运行内核时需加 sudo）
 lsof -nP -iTCP:17801 -sTCP:LISTEN
 
-# 核对进程名与可执行文件路径：将 12345 替换为上一步末尾的数字(即 PID)，确认归属哪个客户端
-ps -p 12345 -o pid,args
+# 核对进程名与可执行文件路径：将 <PID> 替换为上一步末尾的数字(即进程号)，确认归属哪个客户端
+ps -p <PID> -o pid,args
 
 # 通过独立端口发起出站请求，核对出口 IP 及客户端连接面板记录
 curl -x socks5h://127.0.0.1:17801 [https://api.ipify.org](https://api.ipify.org)
