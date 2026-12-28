@@ -285,28 +285,28 @@ python config/ClashVerge/build_mrs_rules.py --repo-root . --out-dir /tmp/mrs-dry
 ```
 
 ### 4. 独立监听端口占用与出站验证
-验证专属客户端是否支持 `listeners`，或排查多客户端切换时端口归属与释放状态（以下以端口 `17891` 为例，`<PID>` 替换为实际查到的进程号）：
+验证专属客户端是否支持 `listeners`，或排查多客户端切换时端口归属与释放状态（以下以端口 `17801` 为例，`<PID>` 替换为实际查到的进程号）：
 
 ```powershell
 # Windows（PowerShell）：查看端口监听状态与占用进程 PID
-netstat -ano | findstr ":17891"
+netstat -ano | findstr ":17801"
 
-# 核对进程名与可执行文件路径（将 12345 替换为上一步末尾的数字；多客户端内核常同名，按路径区分最准确；若 Path 为空，改用管理员权限执行或在任务管理器「详细信息」中右键打开文件位置）
+# 核对进程名与可执行文件路径：将 12345 替换为上一步末尾的数字(即 PID)；多客户端内核常同名，按路径区分最准确；若 Path 为空，改用管理员权限执行或在任务管理器「详细信息」中右键打开文件位置）
 Get-Process -Id 12345 | Select-Object ProcessName, Path
 
 # 通过独立端口发起出站请求（socks5h 确保远程解析域名）
-curl.exe -x socks5h://127.0.0.1:17891 [https://api.ipify.org](https://api.ipify.org)
+curl.exe -x socks5h://127.0.0.1:17801 [https://api.ipify.org](https://api.ipify.org)
 ```
 
 ```bash
 # macOS / Linux：仅筛选 TCP LISTEN 状态（开启服务模式或 TUN 以 root 运行内核时需加 sudo）
-lsof -nP -iTCP:17891 -sTCP:LISTEN
+lsof -nP -iTCP:17801 -sTCP:LISTEN
 
-# 根据输出中的 PID 核对进程完整路径，确认归属哪个客户端
-ps -p <PID> -o pid,args
+# 核对进程名与可执行文件路径：将 12345 替换为上一步末尾的数字(即 PID)，确认归属哪个客户端
+ps -p 12345 -o pid,args
 
 # 通过独立端口发起出站请求，核对出口 IP 及客户端连接面板记录
-curl -x socks5h://127.0.0.1:17891 [https://api.ipify.org](https://api.ipify.org)
+curl -x socks5h://127.0.0.1:17801 [https://api.ipify.org](https://api.ipify.org)
 ```
 
 - **结果判定**：出现 `LISTENING` / `LISTEN` 行表示端口正被占用，无输出（或仅剩 `TIME_WAIT`）表示已释放。需同时确认占用进程路径指向当前目标客户端，且 `curl` 返回对应策略组的出口 IP；在客户端界面关闭代理开关前后各执行一次，可判断该客户端关闭代理时是否真正释放端口。若启用配置后无任何监听记录且核心日志无冲突报错，则说明客户端外壳忽略或剥离了 `listeners` 字段。
