@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.1.0 (2026-12-17)
+// Mihomo / Clash Verge 全局预处理脚本 v4.1.1 (2026-12-29)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -29,7 +29,7 @@ const STATIC_CONFIG = {
       type: "socks5",          // 支持 socks5、http、vless、trojan、ss、hysteria2 等
       endpoint: "",            // 支持 ip:port、ip:port:user:pass、[IPv6]:port:user:pass 或 URI
       udp: true,
-      region: "US",            // 前置地区/国家兜底：nodes 无命中时，国家缩写仅展开对应国旗节点，地区组缩写/数字展开整组节点，底部均挂所属地区组兜底
+      region: "US,EA,HKTW",    // 前置地区/国家兜底：nodes 无命中时，国家缩写仅展开对应国旗节点，地区组缩写/数字展开整组节点，底部均挂所属地区组兜底
       nodes: []                // 达标前置节点池（直接粘贴测速脚本输出的完整列表）
     },
     {
@@ -37,7 +37,7 @@ const STATIC_CONFIG = {
       type: "socks5",
       endpoint: "",
       udp: true,
-      region: "JP",
+      region: "JP,EA,HKTW",
       nodes: []
     }
   ],
@@ -47,12 +47,12 @@ const STATIC_CONFIG = {
     // port/proxy 留空、或添加 enable: false 时单条停用，自动跳过；为防止同一份配置被同一设备上不同 app 使用时造成端口冲突，建议端口配置写在 Merge.yaml
     // 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
     // 可选字段：enable (默认 true)、name (留空自动生成)、type (mixed/socks/http，默认 mixed)、listen (默认 127.0.0.1)
-    { name: "bit-static-us", port: "", proxy: "🏠 静态 · 美国", udp: false },
-    { name: "bit-static-jp", port: "", proxy: "🏠 静态 · 日本", udp: false },
-    { name: "bit-region-us", port: "", proxy: "🇺🇸 美国",       udp: false },
-    { name: "bit-region-ea", port: "", proxy: "🌏 日韩新",     udp: false },
-    { name: "bit-custom",    port: "", proxy: "🚩 CustomIP",   udp: false },
-    { name: "bit-overseas",  port: "", proxy: "✈️ Overseas",   udp: false }
+    { name: "in-static-us", port: "", proxy: "🏠 静态 · 美国", udp: false },
+    { name: "in-static-jp", port: "", proxy: "🏠 静态 · 日本", udp: false },
+    { name: "in-region-us", port: "", proxy: "🇺🇸 美国",       udp: false },
+    { name: "in-region-ea", port: "", proxy: "🌏 日韩新",     udp: false },
+    { name: "in-custom",    port: "", proxy: "🚩 CustomIP",   udp: false },
+    { name: "in-overseas",  port: "", proxy: "✈️ Overseas",   udp: false }
   ]
 };
 

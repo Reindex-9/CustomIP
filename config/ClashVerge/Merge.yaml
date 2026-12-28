@@ -1,4 +1,4 @@
-# Clash Verge 全局扩展覆写 (Merge) - 适配 Scripts v3.5.0
+# Clash Verge 全局扩展覆写 (Merge) - 更新：2026-12-29
 # 执行顺序：原始订阅 -> Merge.yaml -> Scripts.js（本文件优先于脚本内置配置，临时字段预处理后自动清理）
 # 分区：[1] 通用辅助参数  [2] 静态 IP 配置  [3] 多窗口独立入站端口  [参考] 其他协议写法
 
@@ -23,14 +23,14 @@ static-proxies:
     type: socks5
     endpoint: ""
     udp: true
-    region: "US"
+    region: "US,EA,HKTW"
     nodes: []
 
   - name: "日本"
     type: socks5
     endpoint: ""
     udp: true
-    region: "JP"
+    region: "JP,EA,HKTW"
     nodes: []
 
 
@@ -42,32 +42,32 @@ static-proxies:
 window-listeners-enable: true   # 独立入站端口总开关（false 或留空停用全部端口）
 
 window-listeners:
-  - name: "bit-static-us"
+  - name: "in-static-us"
     port: 17801
     proxy: "🏠 静态 · 美国"
     udp: false
 
-  - name: "bit-static-jp"
+  - name: "in-static-jp"
     port: 17802
     proxy: "🏠 静态 · 日本"
     udp: false
 
-  - name: "bit-region-us"
+  - name: "in-region-us"
     port: 17811
     proxy: "🇺🇸 美国"
     udp: false
 
-  - name: "bit-region-ea"
+  - name: "in-region-ea"
     port: 17812
     proxy: "🌏 日韩新"
     udp: false
 
-  - name: "bit-custom"
+  - name: "in-custom"
     port: 17821
     proxy: "🚩 CustomIP"
     udp: false
 
-  - name: "bit-overseas"
+  - name: "in-overseas"
     port: 17822
     proxy: "✈️ Overseas"
     udp: false

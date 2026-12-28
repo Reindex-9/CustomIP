@@ -89,10 +89,13 @@ Merge.yaml 对应字段 > 旧版 static-proxy > REMOTE_STATIC_CONFIG（Worker �
 
 ### 2. 多窗口独立入站端口（`window-listeners` / `windowListeners`）
 - 供指纹浏览器各窗口直绑指定策略组，绕过分流规则且无需开启 TUN。
-- `window-listeners-enable` 为总开关；单条可通过 `enable: false` 或留空 `port` / `proxy` 停用。目标策略组不存在或端口冲突时自动跳过，不会引发内核报错。
+- `window-listeners-enable` 为总开关；单条可通过 `enable: false` 或留空 `port` / `proxy` 停用。目标策略组不存在或单份配置内端口冲突时自动跳过，不会引发内核报错。
 - `udp: false` 可等效阻断浏览器 QUIC 促使其回退 TCP。
 - **指纹浏览器防 DNS 泄露要求**：在浏览器窗口配置 `178xx` 监听端口时，协议选择 **SOCKS5（勾选“远程 DNS 解析”）** 或 **HTTP 代理**，确保域名交由 Mihomo 沿绑定出口解析，不走操作系统本地 DNS。
-- **多客户端并存**：同机同时运行 Clash Verge 与专属客户端时，仅在主力桌面端启用独立端口，其余端保持 `windowListenersEnable: false`。
+- **远程启用与客户端兼容**：通过 Worker 拉取脚本的专属客户端默认不开启独立端口；如需启用，可在 Cloudflare KV 的 `PRIVATE_CONFIG` 中将 `windowListenersEnable` 设为 `true` 并补充 `windowListeners` 列表（修改会对共用同一 Worker 链接的所有端生效）。部分专属客户端外壳会在加载配置前剥离或忽略 `listeners` 字段，是否支持需以实际端口监听结果为准。
+- **多客户端并存与切换边界**：桌面端仅关闭系统代理或 TUN 通常不会停止后台 Mihomo 内核，独立端口仍被持续占用。若同机多个客户端配置了相同端口且未彻底退出前一个程序，后启端会因端口被占而跳过绑定，导致指纹浏览器流量静默串流至后台旧端；且中途退出旧端后，新端不会自动接管（须重启核心或重载配置）。日常多端并存建议仅在主力桌面端启用，其余端保持 `windowListenersEnable: false`；若确需跨端使用，可按习惯二选一：
+  - **共用相同端口**：免改指纹浏览器代理配置，适合窗口多、日常单开场景，切换客户端前须彻底退出前一程序。
+  - **分配不同端口段**（如主力端 `1789x`、备用端 `1799x`）：彻底避免冲突与静默串流，适合偶尔双开或窗口较少的场景。
 
 ---
 
@@ -259,3 +262,27 @@ curl -X PUT "[http://127.0.0.1:9097/providers/rules/mrs_dom_policy_customip](htt
 # 本地修改 Rules/* 后快速干跑等价回归校验（无需安装 mihomo 二进制）
 python config/ClashVerge/build_mrs_rules.py --repo-root . --out-dir /tmp/mrs-dryrun --skip-compile
 ```
+
+### 4. 独立监听端口占用与出站验证
+验证专属客户端是否支持 `listeners`，或排查多客户端切换时端口是否已释放（以端口 `17891` 为例）：
+
+```powershell
+# Windows：查看端口监听状态与占用进程 PID
+netstat -ano | findstr ":17891"
+
+# 根据末尾 PID 核对归属进程
+tasklist /fi "pid eq <PID>"
+
+# 通过独立端口发起出站请求（socks5h 确保远程解析域名）
+curl.exe -x socks5h://127.0.0.1:17891 [https://api.ipify.org](https://api.ipify.org)
+```
+
+```bash
+# macOS / Linux：仅筛选 TCP LISTEN 状态（开启服务模式或 TUN 以 root 运行内核时需加 sudo）
+lsof -nP -iTCP:17891 -sTCP:LISTEN
+
+# 通过独立端口发起出站请求，核对出口 IP 及客户端连接面板记录
+curl -x socks5h://127.0.0.1:17891 [https://api.ipify.org](https://api.ipify.org)
+```
+
+- **结果判定**：出现 `LISTENING` / `LISTEN` 行表示端口正被占用，无输出（或仅剩 `TIME_WAIT`）表示已释放。在客户端界面关闭代理开关前后各执行一次，可确认该客户端关闭代理时是否真正释放了端口；若启用配置后无任何监听记录且核心日志无冲突报错，则说明客户端外壳忽略或剥离了 `listeners` 字段。
