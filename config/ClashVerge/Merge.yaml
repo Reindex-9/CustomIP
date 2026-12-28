@@ -2,14 +2,12 @@
 # 执行顺序：原始订阅 -> Merge.yaml -> Scripts.js（本文件优先于脚本内置配置，临时字段预处理后自动清理）
 # 分区：[1] 通用辅助参数  [2] 静态 IP 配置  [3] 多窗口独立入站端口  [参考] 其他协议写法
 
-
 # --- [1] 通用辅助参数 -----------------------------------------------------
 # 单机场订阅去前缀匹配辅助：留空时自动用订阅名匹配，订阅名与机场名不一致时手填（多值用逗号隔开）
 current-airport: ""
 
 # nodes 对当前订阅 0 命中时，按 region 展开单节点链路的兜底上限（默认 25；设为 0 则仅挂地区组不展开单节点）
 max-region-fallback-nodes: 25
-
 
 # --- [2] 静态 IP 配置 (static-proxies) ------------------------------------
 # - 每条有效配置会生成独立手动组「🏠 静态 · <name>」与隐藏测速探针；endpoint/server 留空或注释即停用
@@ -35,42 +33,21 @@ static-proxies:
 
 
 # --- [3] 多窗口独立入站端口 (window-listeners) -----------------------------
-# - 供指纹浏览器不同窗口直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或端口冲突时自动跳过
-# - port/proxy 留空、或添加 enable: false 时单条停用，自动跳过
-# - 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
+# - 供指纹浏览器或本地工具直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或单份配置内端口冲突时自动跳过
+# - 默认端口表统一维护在 Scripts.js（1780x 静态 IP、1781x 地区组、1782x 业务组），仅需开启下方开关即可继承
+# - 覆写语义：取消注释并保留 window-listeners 键会整数组替换默认表（即使留空/null 也会视作清空，不会回退默认表）
 # - 可选字段：enable (默认 true)、name (留空自动生成)、type (mixed/socks/http，默认 mixed)、listen (默认 127.0.0.1)
+# - 同机双开多个启用相同端口的客户端时，先启端持续占用端口，后启端会跳过绑定并可能引发静默串流
 window-listeners-enable: true   # 独立入站端口总开关（false 或留空停用全部端口）
 
-window-listeners:
-  - name: "in-static-us"
-    port: 17801
-    proxy: "🏠 静态 · 美国"
-    udp: false
-
-  - name: "in-static-jp"
-    port: 17802
-    proxy: "🏠 静态 · 日本"
-    udp: false
-
-  - name: "in-region-us"
-    port: 17811
-    proxy: "🇺🇸 美国"
-    udp: false
-
-  - name: "in-region-ea"
-    port: 17812
-    proxy: "🌏 日韩新"
-    udp: false
-
-  - name: "in-custom"
-    port: 17821
-    proxy: "🚩 CustomIP"
-    udp: false
-
-  - name: "in-overseas"
-    port: 17822
-    proxy: "✈️ Overseas"
-    udp: false
+# 仅在需要改用不同端口段、停用单条或补充新增静态 IP 端口时取消注释；须一并保留所有仍需启用的条目
+# window-listeners:
+#   - { name: "in-static-us", port: 17801, proxy: "🏠 静态 · 美国", udp: false }
+#   - { name: "in-static-jp", port: 17802, proxy: "🏠 静态 · 日本", udp: false }
+#   - { name: "in-region-us", port: 17811, proxy: "🇺🇸 美国",       udp: false }
+#   - { name: "in-region-ea", port: 17812, proxy: "🌏 日韩新",     udp: false }
+#   - { name: "in-custom",    port: 17821, proxy: "🚩 CustomIP",   udp: false }
+#   - { name: "in-overseas",  port: 17822, proxy: "✈️ Overseas",   udp: false }
 
 
 # --- [参考] 其他协议参数写法 -----------------------------------------------

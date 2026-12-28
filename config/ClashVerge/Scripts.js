@@ -1,5 +1,5 @@
 // =========================================================================
-// Mihomo / Clash Verge 全局预处理脚本 v4.1.1 (2026-12-29)
+// Mihomo / Clash Verge 全局预处理脚本 v4.1.2 (2026-12-29)
 // =========================================================================
 // 结构导航：
 //   [1] STATIC_CONFIG   远程私密注入点、个人静态代理与端口默认配置
@@ -41,18 +41,19 @@ const STATIC_CONFIG = {
       nodes: []
     }
   ],
-  // 供指纹浏览器不同窗口直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或端口冲突时自动跳过
-  windowListenersEnable: false, // 独立入站端口总开关（false 或留空停用全部端口）
+  // 供指纹浏览器或本地工具直绑指定策略组，绕过分流规则且无需 TUN；目标不存在或单份配置内端口冲突时自动跳过
+  // 默认号段：1780x 静态 IP、1781x 地区组（末位对应 regionGroups/otherRegionGroup 的 id 1-6）、1782x 业务组
+  windowListenersEnable: false, // 独立入站端口总开关（默认关闭；在单端 Merge.yaml 或远程 KV 设为 true 按需开启，防同机双开冲突）
   windowListeners: [
-    // port/proxy 留空、或添加 enable: false 时单条停用，自动跳过；为防止同一份配置被同一设备上不同 app 使用时造成端口冲突，建议端口配置写在 Merge.yaml
-    // 必需字段：port (1-65535，避开 Clash Verge 默认混合端口且勿重复)；proxy (策略组名、节点名或 DIRECT，需与面板名称完全一致)；udp (false 可等效阻断浏览器 QUIC 回退 TCP)
+    // 覆写语义：Merge.yaml 或远程 KV 传入 windowListeners 会整数组替换本表；仅需默认表时只需把开关设为 true
+    // 单条停用可添加 enable: false 或留空 port/proxy；udp: false 等效阻断浏览器 QUIC 回退 TCP
     // 可选字段：enable (默认 true)、name (留空自动生成)、type (mixed/socks/http，默认 mixed)、listen (默认 127.0.0.1)
-    { name: "in-static-us", port: "", proxy: "🏠 静态 · 美国", udp: false },
-    { name: "in-static-jp", port: "", proxy: "🏠 静态 · 日本", udp: false },
-    { name: "in-region-us", port: "", proxy: "🇺🇸 美国",       udp: false },
-    { name: "in-region-ea", port: "", proxy: "🌏 日韩新",     udp: false },
-    { name: "in-custom",    port: "", proxy: "🚩 CustomIP",   udp: false },
-    { name: "in-overseas",  port: "", proxy: "✈️ Overseas",   udp: false }
+    { name: "in-static-us", port: 17801, proxy: "🏠 静态 · 美国", udp: false },
+    { name: "in-static-jp", port: 17802, proxy: "🏠 静态 · 日本", udp: false },
+    { name: "in-region-us", port: 17811, proxy: "🇺🇸 美国",       udp: false },
+    { name: "in-region-ea", port: 17812, proxy: "🌏 日韩新",     udp: false },
+    { name: "in-custom",    port: 17821, proxy: "🚩 CustomIP",   udp: false },
+    { name: "in-overseas",  port: 17822, proxy: "✈️ Overseas",   udp: false }
   ]
 };
 

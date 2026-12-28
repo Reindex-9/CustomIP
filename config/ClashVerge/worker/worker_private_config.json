@@ -2,14 +2,6 @@
   "currentAirport": "",
   "maxRegionFallbackNodes": 25,
   "windowListenersEnable": true,
-  "windowListeners": [
-    { "name": "in-static-us", "port": 17891, "proxy": "🏠 静态 · 美国", "udp": false },
-    { "name": "in-static-jp", "port": 17892, "proxy": "🏠 静态 · 日本", "udp": false },
-    { "name": "in-region-us", "port": 17893, "proxy": "🇺🇸 美国",       "udp": false },
-    { "name": "in-region-ea", "port": 17894, "proxy": "🌏 日韩新",     "udp": false },
-    { "name": "in-custom",    "port": 17895, "proxy": "🚩 CustomIP",   "udp": false },
-    { "name": "in-overseas",  "port": 17896, "proxy": "✈️ Overseas",   "udp": false }
-  ],
   "staticProxies": [
     {
       "name": "美国",

@@ -88,14 +88,35 @@ Merge.yaml 对应字段 > 旧版 static-proxy > REMOTE_STATIC_CONFIG（Worker �
 - **节点打标防双国旗**：已自带国旗的节点跳过关键词补标，避免因中转入口关键词被贴双国旗并跨区误归类。
 
 ### 2. 多窗口独立入站端口（`window-listeners` / `windowListeners`）
-- 供指纹浏览器各窗口直绑指定策略组，绕过分流规则且无需开启 TUN。
-- `window-listeners-enable` 为总开关；单条可通过 `enable: false` 或留空 `port` / `proxy` 停用。目标策略组不存在或单份配置内端口冲突时自动跳过，不会引发内核报错。
-- `udp: false` 可等效阻断浏览器 QUIC 促使其回退 TCP。
+- 供指纹浏览器各窗口或本地工具直绑指定策略组，绕过分流规则且无需开启 TUN。
+- **配置分工与覆写语义**：默认端口表统一维护在 `Scripts.js` 中，总开关 `windowListenersEnable` 默认保持 `false`。各端只需在本地 `Merge.yaml`（`window-listeners-enable: true`）或 Cloudflare KV（`"windowListenersEnable": true`）中按需打开开关即可继承默认表；若显式传入 `windowListeners`，则会**整数组替换**默认表（需保留的条目须一并列出）。单条可通过 `enable: false` 或留空 `port` / `proxy` 停用；目标策略组不存在或单份配置内端口冲突时自动跳过，不会引发内核报错。
+- **默认号段规则与分配表**：采用 `178xx` 号段按十位分组，避免新增条目时重排既有端口（`1780x` 静态 IP、`1781x` 地区策略组且末位对应 `regionGroups` / `otherRegionGroup` 的 `id: 1–6`、`1782x` 业务策略组；`17828–17829` 机动预留）。默认 `type` 为 `mixed`、`listen` 为 `127.0.0.1`、`udp: false`（等效阻断浏览器 QUIC 回退 TCP）：
+
+| 端口 | `name` | 绑定目标（`proxy`） | 默认状态 |
+| :--- | :--- | :--- | :--- |
+| `17801` | `in-static-us` | `🏠 静态 · 美国` | 预置 |
+| `17802` | `in-static-jp` | `🏠 静态 · 日本` | 预置 |
+| `17803–17809` | `in-static-<地区>` | 新增静态 IP | 预留 |
+| `17811` | `in-region-us` | `🇺🇸 美国` | 预置 |
+| `17812` | `in-region-ea` | `🌏 日韩新` | 预置 |
+| `17813` | `in-region-hktw` | `🇨🇳 港澳台` | 预留 |
+| `17814` | `in-region-eu` | `🇪🇺 欧洲` | 预留 |
+| `17815` | `in-region-low` | `🛒 低价区` | 预留 |
+| `17816` | `in-region-other` | `🗺️ 其他地区` | 预留 |
+| `17820` | `in-direct` | `DIRECT` | 预留 |
+| `17821` | `in-custom` | `🚩 CustomIP` | 预置 |
+| `17822` | `in-overseas` | `✈️ Overseas` | 预置 |
+| `17823` | `in-youtube` | `▶️ YouTube` | 预留 |
+| `17824` | `in-ipmodify` | `🌎️ IPmodify` | 预留 |
+| `17825` | `in-option` | `🔘 Option` | 预留 |
+| `17826` | `in-game` | `🎮 Game` | 预留 |
+| `17827` | `in-download` | `📥 Download` | 预留 |
+
 - **指纹浏览器防 DNS 泄露要求**：在浏览器窗口配置 `178xx` 监听端口时，协议选择 **SOCKS5（勾选“远程 DNS 解析”）** 或 **HTTP 代理**，确保域名交由 Mihomo 沿绑定出口解析，不走操作系统本地 DNS。
-- **远程启用与客户端兼容**：通过 Worker 拉取脚本的专属客户端默认不开启独立端口；如需启用，可在 Cloudflare KV 的 `PRIVATE_CONFIG` 中将 `windowListenersEnable` 设为 `true` 并补充 `windowListeners` 列表（修改会对共用同一 Worker 链接的所有端生效）。部分专属客户端外壳会在加载配置前剥离或忽略 `listeners` 字段，是否支持需以实际端口监听结果为准。
+- **远程启用与客户端兼容**：通过 Worker 启用 `windowListenersEnable: true` 会对共用同一 Worker 链接的所有端生效。部分专属客户端外壳会在加载配置前剥离或忽略 `listeners` 字段，是否支持需以实际端口监听结果为准。
 - **多客户端并存与切换边界**：桌面端仅关闭系统代理或 TUN 通常不会停止后台 Mihomo 内核，独立端口仍被持续占用。若同机多个客户端配置了相同端口且未彻底退出前一个程序，后启端会因端口被占而跳过绑定，导致指纹浏览器流量静默串流至后台旧端；且中途退出旧端后，新端不会自动接管（须重启核心或重载配置）。日常多端并存建议仅在主力桌面端启用，其余端保持 `windowListenersEnable: false`；若确需跨端使用，可按习惯二选一：
   - **共用相同端口**：免改指纹浏览器代理配置，适合窗口多、日常单开场景，切换客户端前须彻底退出前一程序。
-  - **分配不同端口段**（如主力端 `1789x`、备用端 `1799x`）：彻底避免冲突与静默串流，适合偶尔双开或窗口较少的场景。
+  - **分配不同端口段**（如主力端 `178xx`、备用端 `179xx`）：彻底避免冲突与静默串流，适合偶尔双开或窗口较少的场景。
 
 ---
 
